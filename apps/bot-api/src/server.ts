@@ -1,0 +1,140 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { BaileysAdapter } from './adapters/baileys.js';
+import type { MessagingAdapter } from './adapters/types.js';
+import { WhatsAppCloudAdapter } from './adapters/whatsapp-cloud.js';
+import { loadEnv, type AppEnv } from './config/env.js';
+import { CommandDispatcher } from './core/dispatcher.js';
+import { COMMAND_CATALOG } from './core/registry.js';
+import { createRedisConnection } from './queue/redis.js';
+import { registerApiRoutes } from './routes/api.js';
+import { registerWebhookRoutes } from './routes/webhook.js';
+import { AnonymousChatService } from './services/anonymous-chat.js';
+import { GameEngine } from './services/game-engine.js';
+import { createBotStore } from './store/index.js';
+import { createDispatchQueue } from './workers/media-worker.js';
+
+export interface BuiltBotApp {
+  app: FastifyInstance;
+  env: AppEnv;
+  shutdown: () => Promise<void>;
+}
+
+export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBotApp> {
+  const env: AppEnv = {
+    ...loadEnv(),
+    ...overrides,
+  };
+
+  const app = Fastify({
+    logger: env.NODE_ENV === 'development',
+    bodyLimit: 18 * 1024 * 1024,
+  });
+
+  await app.register(cors, {
+    origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(',').map((s) => s.trim()),
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
+
+  const redisState =
+    env.BOT_STORAGE_MODE === 'memory'
+      ? { client: null, connected: false }
+      : await createRedisConnection(env.REDIS_URL);
+
+  const store = await createBotStore(env, redisState.client, [...COMMAND_CATALOG]);
+
+  const whatsappAdapter = new WhatsAppCloudAdapter({
+    graphVersion: env.WHATSAPP_GRAPH_VERSION,
+    phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID,
+    accessToken: env.WHATSAPP_ACCESS_TOKEN,
+    appSecret: env.WHATSAPP_APP_SECRET,
+    dryRun: env.WHATSAPP_DRY_RUN,
+  });
+
+  let dispatcher!: CommandDispatcher;
+  const baileysEnabled = env.WHATSAPP_ADAPTER === 'baileys' || env.WHATSAPP_ADAPTER === 'both';
+
+  const baileysAdapter = baileysEnabled
+    ? new BaileysAdapter({
+        authDir: env.BAILEYS_AUTH_DIR,
+        adapterMode: env.WHATSAPP_ADAPTER,
+        onMessage: async (ev) => {
+          await dispatcher.dispatchMessage({
+            senderPhone: ev.senderPhone,
+            senderName: ev.senderName,
+            replyJid: ev.replyJid,
+            messageText: ev.messageText,
+            waMessageId: ev.waMessageId,
+            mediaBase64: ev.mediaBase64,
+            payloadJson: { source: 'baileys', isGroup: ev.isGroup, replyJid: ev.replyJid },
+            adapterOverride: baileysAdapter ?? undefined,
+            baileysSocket: baileysAdapter?.getSocket() ?? null,
+          });
+        },
+      })
+    : null;
+
+  const primaryAdapter: MessagingAdapter =
+    env.WHATSAPP_ADAPTER === 'baileys' && baileysAdapter ? baileysAdapter : whatsappAdapter;
+
+  const gameEngine = new GameEngine(store, redisState.client);
+  const anonService = new AnonymousChatService(store, redisState.client);
+
+  const queue = createDispatchQueue(
+    redisState.client,
+    async (job) => {
+      await dispatcher.dispatchWebhookPayload(job.payload);
+    },
+    primaryAdapter,
+  );
+
+  dispatcher = new CommandDispatcher(store, primaryAdapter, gameEngine, anonService, queue, env);
+
+  await registerWebhookRoutes(app, { env, whatsappAdapter, queue });
+  await registerApiRoutes(app, {
+    env,
+    store,
+    redisConnected: redisState.connected,
+    queue,
+    dispatcher,
+    primaryAdapter,
+    baileysAdapter,
+  });
+
+  // Serve built dashboard SPA in production / unified container deploys
+  const dashboardDistDir = path.resolve(import.meta.dirname, '../../dashboard/dist');
+  const dashboardIndex = path.join(dashboardDistDir, 'index.html');
+  if (env.NODE_ENV !== 'test' && fs.existsSync(dashboardIndex)) {
+    await app.register(fastifyStatic, {
+      root: dashboardDistDir,
+      prefix: '/',
+    });
+    app.setNotFoundHandler((request, reply) => {
+      if (request.url.startsWith('/api/') || request.url.startsWith('/webhook/')) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  if (baileysAdapter && env.NODE_ENV !== 'test') {
+    void baileysAdapter.connect();
+  }
+
+  const shutdown = async () => {
+    if (baileysAdapter) {
+      await baileysAdapter.disconnect();
+    }
+    await queue.close();
+    await store.close();
+    if (redisState.client) {
+      redisState.client.disconnect();
+    }
+    await app.close();
+  };
+
+  return { app, env, shutdown };
+}

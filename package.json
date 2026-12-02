@@ -1,0 +1,24 @@
+{
+  "name": "spy-wa-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SPY WA Bot — Official Meta WhatsApp Cloud API v21.0 Multi-Command Bot Platform & Admin Console",
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "node scripts/run-pnpm.mjs -r --parallel dev",
+    "dev:api": "node scripts/run-pnpm.mjs --filter @spy/bot-api dev",
+    "dev:dashboard": "node scripts/run-pnpm.mjs --filter @spy/dashboard dev",
+    "build": "node scripts/run-pnpm.mjs --filter @spy/shared build && node scripts/run-pnpm.mjs --filter @spy/bot-api build && node scripts/run-pnpm.mjs --filter @spy/dashboard build",
+    "typecheck": "node scripts/run-pnpm.mjs --filter @spy/shared typecheck && node scripts/run-pnpm.mjs --filter @spy/bot-api typecheck && node scripts/run-pnpm.mjs --filter @spy/dashboard typecheck",
+    "test": "node scripts/run-pnpm.mjs --filter @spy/shared test && node scripts/run-pnpm.mjs --filter @spy/bot-api test",
+    "lint": "node scripts/run-pnpm.mjs --filter @spy/dashboard lint",
+    "db:generate": "node scripts/run-pnpm.mjs --filter @spy/bot-api db:generate",
+    "db:push": "node scripts/run-pnpm.mjs --filter @spy/bot-api db:push",
+    "db:seed": "node scripts/run-pnpm.mjs --filter @spy/bot-api db:seed",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  }
+}

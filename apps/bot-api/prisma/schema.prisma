@@ -1,0 +1,148 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model BotConfig {
+  id                 String   @id @default("default")
+  botName            String   @default("SPY")
+  prefix             String   @default("!")
+  mode               String   @default("public")
+  maintenanceMode    Boolean  @default(false)
+  defaultDailyPoints Int      @default(500)
+  defaultDailyLimit  Int      @default(25)
+  cloudApiOnlyMenu   Boolean  @default(false)
+  autoReadMessages   Boolean  @default(true)
+  graphVersion       String   @default("v21.0")
+  dryRunMode         Boolean  @default(true)
+  updatedAt          DateTime @updatedAt
+}
+
+model CommandConfig {
+  name              String   @id
+  aliases           String[] @default([])
+  category          String
+  description       String
+  usage             String
+  example           String
+  cloudApiSupported Boolean
+  requiredAdapter   String   @default("whatsapp-cloud")
+  unavailableReason String?
+  enabled           Boolean  @default(true)
+  cooldownSeconds   Int      @default(3)
+  limitCost         Int      @default(0)
+  coinCost          Int      @default(0)
+  accessLevel       String   @default("public")
+  requiresMedia     Boolean  @default(false)
+  usageCount        Int      @default(0)
+  updatedAt         DateTime @updatedAt
+
+  @@index([category])
+  @@index([cloudApiSupported])
+}
+
+model BotUser {
+  id               String    @id @default(cuid())
+  phone            String    @unique
+  pushName         String    @default("User")
+  registered       Boolean   @default(false)
+  premium          Boolean   @default(false)
+  premiumExpiredAt DateTime?
+  banned           Boolean   @default(false)
+  banReason        String?
+  hideLeaderboard  Boolean   @default(false)
+  gender           String    @default("any")
+  level            Int       @default(1)
+  exp              Int       @default(0)
+  points           Int       @default(500)
+  bankBalance      Int       @default(0)
+  limitRemaining   Int       @default(25)
+  inventory        Json      @default("{}")
+  stickerPack      String    @default("SPY WA Bot")
+  stickerAuthor    String    @default("SPY Official")
+  commandCount     Int       @default(0)
+  lastDailyAt      DateTime?
+  lastWeeklyAt     DateTime?
+  lastMonthlyAt    DateTime?
+  lastActiveAt     DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([points])
+  @@index([level])
+}
+
+model RedeemCode {
+  code              String    @id
+  rewardPoints      Int       @default(500)
+  rewardLimit       Int       @default(10)
+  rewardPremiumDays Int       @default(0)
+  maxUses           Int       @default(50)
+  usedCount         Int       @default(0)
+  usedByPhones      String[]  @default([])
+  expiresAt         DateTime?
+  createdAt         DateTime  @default(now())
+}
+
+model AutoRespon {
+  keyword   String   @id
+  reply     String
+  createdBy String   @default("system")
+  createdAt DateTime @default(now())
+}
+
+model MessageLog {
+  id              String   @id @default(cuid())
+  waMessageId     String?
+  direction       String   @default("INBOUND")
+  senderPhone     String
+  senderName      String
+  rawText         String
+  commandName     String?
+  category        String?
+  adapterUsed     String   @default("whatsapp-cloud")
+  status          String
+  latencyMs       Int      @default(0)
+  responsePreview String?
+  payloadJson     Json?
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([commandName])
+  @@index([status])
+}
+
+model AnonSession {
+  id                 String    @id @default(cuid())
+  userAPhone         String
+  userBPhone         String?
+  status             String    @default("WAITING")
+  agreedProfileShare Boolean   @default(false)
+  messageCount       Int       @default(0)
+  startedAt          DateTime  @default(now())
+  endedAt            DateTime?
+
+  @@index([status])
+  @@index([userAPhone])
+  @@index([userBPhone])
+}
+
+model ActiveGameSession {
+  id           String   @id @default(cuid())
+  userPhone    String   @unique
+  gameType     String
+  question     String
+  answer       String
+  answersPool  String[] @default([])
+  foundAnswers String[] @default([])
+  clue         String
+  rewardPoints Int      @default(150)
+  rewardExp    Int      @default(40)
+  attemptsLeft Int      @default(3)
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+}

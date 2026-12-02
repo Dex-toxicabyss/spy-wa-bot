@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.local
+.DS_Store
+*.tsbuildinfo
+.turbo
+coverage
+apps/dashboard/src/routeTree.gen.ts
+baileys_auth
+apps/bot-api/baileys_auth
