@@ -6,10 +6,14 @@ import {
   Coins,
   Cpu,
   Gamepad2,
+  KeyRound,
   Layers,
+  Lock,
   MessageCircle,
   Play,
+  Smartphone,
   Terminal,
+  TerminalSquare,
   Users,
   Zap,
 } from 'lucide-react';
@@ -25,16 +29,124 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AdminCheckingSkeleton } from '@/components/admin-gate';
 import { BaileysLinkerCard } from '@/components/baileys-linker-card';
+import { HostedBotStudio } from '@/components/hosted-bot-studio';
 import { AdapterBadge, HealthPill, LogStatusBadge } from '@/components/status-badges';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useOverviewQuery } from '@/lib/queries';
+import {
+  useAuthSessionQuery,
+  useCommandsQuery,
+  useHostedBotsQuery,
+  useOverviewQuery,
+} from '@/lib/queries';
+import { useUiStore } from '@/store/ui-store';
 
-function OverviewPage() {
-  const { data, isLoading, isError, error } = useOverviewQuery();
+function PublicShowcaseHome() {
+  const { setAdminLoginOpen } = useUiStore();
+  const { data: commandsData } = useCommandsQuery();
+  const { data: botsData } = useHostedBotsQuery();
+  const { data: auth } = useAuthSessionQuery();
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25 }}
+      className="space-y-6"
+    >
+      <Card className="border-emerald-200 bg-linear-to-br from-emerald-50/80 via-card to-card shadow-xs">
+        <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Badge className="bg-emerald-600 text-white">Public Showcase + Self-Host Bot</Badge>
+              <Badge variant="outline" className="font-mono text-[11px]">
+                <Lock className="mr-1 size-3" /> Admin Panel Protected
+              </Badge>
+            </div>
+            <CardTitle className="text-2xl font-bold tracking-tight">
+              SPY WhatsApp Bot Platform
+            </CardTitle>
+            <CardDescription className="max-w-2xl">
+              Jelajahi 301 command WhatsApp siap pakai atau buat bot WhatsApp milikmu sendiri
+              langsung dari browser via QR Code & Pairing Code tanpa mengganggu akun admin utama.
+            </CardDescription>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button asChild size="sm" variant="outline" className="gap-1.5">
+              <Link to="/commands">
+                <TerminalSquare className="size-4" />
+                Lihat {commandsData?.total ?? 301} Commands
+              </Link>
+            </Button>
+            {auth?.authRequired ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setAdminLoginOpen(true)}
+                className="gap-1.5"
+              >
+                <KeyRound className="size-4" />
+                Admin Login
+              </Button>
+            ) : null}
+          </div>
+        </CardHeader>
+
+        <CardContent className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border bg-card p-3">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Terminal className="size-3.5 text-primary" />
+              Total Showcase Commands
+            </div>
+            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
+              {commandsData?.total ?? 301}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {commandsData?.cloudApiSupported ?? 260} Cloud API • {commandsData?.baileysOnly ?? 41}{' '}
+              Baileys Group/Owner
+            </p>
+          </div>
+
+          <div className="rounded-xl border bg-card p-3">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Smartphone className="size-3.5 text-primary" />
+              Hosted User Bots
+            </div>
+            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
+              {botsData?.total ?? 0} / {botsData?.maxUserBots ?? 5}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Isolated QR session, custom prefix & owner
+            </p>
+          </div>
+
+          <div className="rounded-xl border bg-card p-3">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Lock className="size-3.5 text-emerald-700" />
+              Owner Security
+            </div>
+            <div className="mt-1 font-mono text-lg font-semibold text-emerald-700">
+              Admin Locked
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Users, Logs, Broadcast & Bot Utama hanya untuk Admin
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <HostedBotStudio />
+    </motion.div>
+  );
+}
+
+function AdminOverviewContent() {
+  const { data, isLoading, isError, error } = useOverviewQuery(true);
 
   if (isLoading) {
     return (
@@ -58,9 +170,7 @@ function OverviewPage() {
         <CardHeader>
           <CardTitle className="text-base text-destructive">Unable to reach Bot API</CardTitle>
           <CardDescription>
-            {error instanceof Error
-              ? error.message
-              : 'Check that @spy/bot-api is running on port 3001.'}
+            {error instanceof Error ? error.message : 'Check that @spy/bot-api is running cleanly.'}
           </CardDescription>
         </CardHeader>
       </Card>
@@ -115,11 +225,14 @@ function OverviewPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Executive Telemetry</h1>
           <p className="text-sm text-muted-foreground">
-            Real-time overview of Meta WhatsApp Cloud API v21.0 dispatch, adapter boundaries, and
-            active sessions.
+            Real-time overview of Meta WhatsApp Cloud API v21.0 & Baileys dispatch, adapter
+            boundaries, and active sessions.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link to="/bots">Hosted User Bots</Link>
+          </Button>
           <Button asChild variant="outline" size="sm">
             <Link to="/commands">Inspect 301 Commands</Link>
           </Button>
@@ -156,10 +269,9 @@ function OverviewPage() {
         })}
       </div>
 
-      {/* Baileys QR Linker (renders when WHATSAPP_ADAPTER=baileys or both) */}
+      {/* Primary Owner Baileys QR Linker */}
       <BaileysLinkerCard />
 
-      {/* Phase 3 Active Sessions + Phase 4 BullMQ Queue Monitor */}
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="border-border/80 shadow-xs">
           <CardHeader className="flex flex-row items-center justify-between pb-3">
@@ -405,6 +517,13 @@ function OverviewPage() {
       </div>
     </motion.div>
   );
+}
+
+function OverviewPage() {
+  const { data: auth, isLoading } = useAuthSessionQuery();
+  if (isLoading) return <AdminCheckingSkeleton />;
+  if (!auth?.isAdmin) return <PublicShowcaseHome />;
+  return <AdminOverviewContent />;
 }
 
 export const Route = createFileRoute('/')({

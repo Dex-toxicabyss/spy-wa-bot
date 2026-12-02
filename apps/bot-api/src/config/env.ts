@@ -35,6 +35,11 @@ const EnvSchema = z.object({
         .filter(Boolean),
     ),
   ADMIN_API_KEY: z.string().default(''),
+  MULTI_BOT_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  MAX_USER_BOTS: z.coerce.number().int().min(0).max(50).default(5),
   GEMINI_API_KEY: z.string().default(''),
 });
 

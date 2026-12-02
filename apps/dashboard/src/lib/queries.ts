@@ -3,14 +3,18 @@ import type {
   BotUserDto,
   BroadcastRequestDto,
   CommandUpdateDto,
+  CreateHostedBotDto,
   SimulatorDispatchDto,
   UpdateBotUserDto,
+  UpdateHostedBotDto,
 } from '@spy/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import { useUiStore } from '@/store/ui-store';
 import { type CommandsResponse, spyApi } from './api';
 
 export const queryKeys = {
+  authSession: ['auth-session'] as const,
   overview: ['overview'] as const,
   commands: ['commands'] as const,
   menuPreview: ['menu-preview'] as const,
@@ -19,13 +23,25 @@ export const queryKeys = {
   sessions: ['sessions'] as const,
   settings: ['settings'] as const,
   baileys: ['baileys'] as const,
+  hostedBots: ['hosted-bots'] as const,
+  hostedBot: (botId: string) => ['hosted-bot', botId] as const,
 };
 
-export function useOverviewQuery() {
+export function useAuthSessionQuery() {
+  const adminKey = useUiStore((s) => s.adminKey);
+  return useQuery({
+    queryKey: [...queryKeys.authSession, adminKey],
+    queryFn: spyApi.getAuthSession,
+    staleTime: 15_000,
+  });
+}
+
+export function useOverviewQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.overview,
     queryFn: spyApi.getOverview,
-    refetchInterval: 10_000,
+    enabled,
+    refetchInterval: enabled ? 10_000 : false,
   });
 }
 
@@ -77,10 +93,11 @@ export function useToggleCommandMutation() {
   });
 }
 
-export function useUsersQuery() {
+export function useUsersQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.users,
     queryFn: spyApi.getUsers,
+    enabled,
   });
 }
 
@@ -124,26 +141,29 @@ export function useUpdateUserMutation() {
   });
 }
 
-export function useLogsQuery() {
+export function useLogsQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.logs,
     queryFn: () => spyApi.getLogs(120),
-    refetchInterval: 8_000,
+    enabled,
+    refetchInterval: enabled ? 8_000 : false,
   });
 }
 
-export function useSessionsQuery() {
+export function useSessionsQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.sessions,
     queryFn: spyApi.getSessions,
-    refetchInterval: 10_000,
+    enabled,
+    refetchInterval: enabled ? 10_000 : false,
   });
 }
 
-export function useSettingsQuery() {
+export function useSettingsQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.settings,
     queryFn: spyApi.getSettings,
+    enabled,
   });
 }
 
@@ -188,11 +208,12 @@ export function useBroadcastMutation() {
   });
 }
 
-export function useBaileysStatusQuery() {
+export function useBaileysStatusQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.baileys,
     queryFn: spyApi.getBaileysStatus,
-    refetchInterval: 2_500,
+    enabled,
+    refetchInterval: enabled ? 2_500 : false,
   });
 }
 
@@ -229,6 +250,151 @@ export function useBaileysLogoutMutation() {
     onSuccess: () => {
       toast.success('Logged out WhatsApp Baileys session');
       void qc.invalidateQueries({ queryKey: queryKeys.baileys });
+    },
+  });
+}
+
+export function useHostedBotsQuery() {
+  return useQuery({
+    queryKey: queryKeys.hostedBots,
+    queryFn: spyApi.listHostedBots,
+    refetchInterval: 6_000,
+  });
+}
+
+export function useHostedBotDetailQuery(botId: string | null, botToken?: string, enabled = true) {
+  return useQuery({
+    queryKey: [...queryKeys.hostedBot(botId ?? 'none'), botToken ?? ''],
+    queryFn: () => spyApi.getHostedBot(botId ?? '', botToken),
+    enabled: Boolean(botId && enabled),
+    refetchInterval: botId && enabled ? 2_500 : false,
+  });
+}
+
+export function useCreateHostedBotMutation() {
+  const qc = useQueryClient();
+  const saveBotToken = useUiStore((s) => s.saveBotToken);
+  return useMutation({
+    mutationFn: (payload: CreateHostedBotDto) => spyApi.createHostedBot(payload),
+    onSuccess: (res) => {
+      saveBotToken(res.bot.id, res.manageToken);
+      toast.success(`Bot "${res.bot.botName}" dibuat! Scan QR untuk menautkan WhatsApp.`);
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBots });
+      void qc.invalidateQueries({ queryKey: queryKeys.authSession });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat bot');
+    },
+  });
+}
+
+export function useUpdateHostedBotMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      botId,
+      patch,
+      botToken,
+    }: {
+      botId: string;
+      patch: UpdateHostedBotDto;
+      botToken?: string;
+    }) => spyApi.updateHostedBot(botId, patch, botToken),
+    onSuccess: (bot) => {
+      toast.success(`Konfigurasi "${bot.botName}" diperbarui`);
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBot(bot.id) });
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBots });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Gagal update konfigurasi bot');
+    },
+  });
+}
+
+export function useConnectHostedBotMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ botId, botToken }: { botId: string; botToken?: string }) =>
+      spyApi.connectHostedBot(botId, botToken),
+    onSuccess: (_res, vars) => {
+      toast.success('Menghubungkan sesi Baileys bot...');
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBot(vars.botId) });
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBots });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Gagal generate QR');
+    },
+  });
+}
+
+export function useHostedBotPairingMutation() {
+  return useMutation({
+    mutationFn: ({
+      botId,
+      phoneNumber,
+      botToken,
+    }: {
+      botId: string;
+      phoneNumber: string;
+      botToken?: string;
+    }) => spyApi.requestHostedBotPairing(botId, phoneNumber, botToken),
+    onSuccess: () => {
+      toast.success('Pairing code 8 digit siap dimasukkan di WhatsApp!');
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuat pairing code');
+    },
+  });
+}
+
+export function useLogoutHostedBotMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ botId, botToken }: { botId: string; botToken?: string }) =>
+      spyApi.logoutHostedBot(botId, botToken),
+    onSuccess: (_res, vars) => {
+      toast.success('Sesi WhatsApp bot diputuskan');
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBot(vars.botId) });
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBots });
+    },
+  });
+}
+
+export function useDeleteHostedBotMutation() {
+  const qc = useQueryClient();
+  const removeBotToken = useUiStore((s) => s.removeBotToken);
+  return useMutation({
+    mutationFn: ({ botId, botToken }: { botId: string; botToken?: string }) =>
+      spyApi.deleteHostedBot(botId, botToken),
+    onSuccess: (_res, vars) => {
+      removeBotToken(vars.botId);
+      toast.success('Bot berhasil dihapus dari server');
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBots });
+      void qc.invalidateQueries({ queryKey: queryKeys.authSession });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus bot');
+    },
+  });
+}
+
+export function useSimulateHostedBotMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      botId,
+      payload,
+      botToken,
+    }: {
+      botId: string;
+      payload: SimulatorDispatchDto;
+      botToken?: string;
+    }) => spyApi.simulateHostedBot(botId, payload, botToken),
+    onSuccess: (_res, vars) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.hostedBot(vars.botId) });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Simulasi bot gagal');
     },
   });
 }

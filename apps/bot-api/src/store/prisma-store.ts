@@ -22,6 +22,9 @@ import type {
   BotStore,
   BotUserMutation,
   BotUserRecord,
+  HostedBotCreateInput,
+  HostedBotRecord,
+  HostedBotUpdateInput,
   RedeemResult,
 } from './types.js';
 
@@ -566,6 +569,7 @@ export class PrismaBotStore implements BotStore {
   async appendLog(entry: Omit<MessageLogDto, 'id' | 'createdAt'>): Promise<MessageLogDto> {
     const row = await this.prisma.messageLog.create({
       data: {
+        botId: entry.botId ?? null,
         waMessageId: entry.waMessageId ?? null,
         direction: entry.direction,
         senderPhone: entry.senderPhone,
@@ -582,6 +586,7 @@ export class PrismaBotStore implements BotStore {
     });
     return {
       id: row.id,
+      botId: row.botId,
       waMessageId: row.waMessageId,
       direction: row.direction as 'INBOUND' | 'OUTBOUND',
       senderPhone: row.senderPhone,
@@ -598,13 +603,15 @@ export class PrismaBotStore implements BotStore {
     };
   }
 
-  async listLogs(limit = 100): Promise<MessageLogDto[]> {
+  async listLogs(limit = 100, botId?: string | null): Promise<MessageLogDto[]> {
     const rows = await this.prisma.messageLog.findMany({
+      ...(botId !== undefined ? { where: { botId } } : {}),
       orderBy: { createdAt: 'desc' },
       take: limit,
     });
     return rows.map((row) => ({
       id: row.id,
+      botId: row.botId,
       waMessageId: row.waMessageId,
       direction: row.direction as 'INBOUND' | 'OUTBOUND',
       senderPhone: row.senderPhone,
@@ -619,6 +626,83 @@ export class PrismaBotStore implements BotStore {
       payloadJson: row.payloadJson ?? undefined,
       createdAt: row.createdAt.toISOString(),
     }));
+  }
+
+  private mapHostedBot(row: {
+    id: string;
+    botName: string;
+    prefix: string;
+    mode: string;
+    ownerPhone: string;
+    manageTokenHash: string;
+    messageCount: number;
+    createdAt: Date;
+    updatedAt: Date;
+  }): HostedBotRecord {
+    return {
+      id: row.id,
+      botName: row.botName,
+      prefix: row.prefix,
+      mode: (row.mode as BotMode) ?? 'public',
+      ownerPhone: row.ownerPhone,
+      manageTokenHash: row.manageTokenHash,
+      messageCount: row.messageCount,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  async listHostedBots(): Promise<HostedBotRecord[]> {
+    const rows = await this.prisma.hostedBot.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map((r) => this.mapHostedBot(r));
+  }
+
+  async getHostedBot(id: string): Promise<HostedBotRecord | null> {
+    const row = await this.prisma.hostedBot.findUnique({ where: { id } });
+    return row ? this.mapHostedBot(row) : null;
+  }
+
+  async createHostedBot(input: HostedBotCreateInput): Promise<HostedBotRecord> {
+    const row = await this.prisma.hostedBot.create({
+      data: {
+        ...(input.id ? { id: input.id } : {}),
+        botName: input.botName,
+        prefix: input.prefix,
+        mode: input.mode,
+        ownerPhone: input.ownerPhone,
+        manageTokenHash: input.manageTokenHash,
+      },
+    });
+    return this.mapHostedBot(row);
+  }
+
+  async updateHostedBot(id: string, patch: HostedBotUpdateInput): Promise<HostedBotRecord | null> {
+    const existing = await this.prisma.hostedBot.findUnique({ where: { id } });
+    if (!existing) return null;
+    const row = await this.prisma.hostedBot.update({
+      where: { id },
+      data: {
+        ...(patch.botName !== undefined ? { botName: patch.botName } : {}),
+        ...(patch.prefix !== undefined ? { prefix: patch.prefix } : {}),
+        ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+        ...(patch.ownerPhone !== undefined ? { ownerPhone: patch.ownerPhone } : {}),
+        ...(patch.messageCountDelta !== undefined
+          ? { messageCount: { increment: patch.messageCountDelta } }
+          : {}),
+      },
+    });
+    return this.mapHostedBot(row);
+  }
+
+  async deleteHostedBot(id: string): Promise<boolean> {
+    try {
+      await this.prisma.hostedBot.delete({ where: { id } });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async getActiveGame(phone: string): Promise<ActiveGameState | null> {

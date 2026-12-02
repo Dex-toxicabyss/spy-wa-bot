@@ -41,10 +41,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useCommandsQuery, useMenuPreviewQuery, useToggleCommandMutation } from '@/lib/queries';
+import {
+  useAuthSessionQuery,
+  useCommandsQuery,
+  useMenuPreviewQuery,
+  useToggleCommandMutation,
+} from '@/lib/queries';
 import { useUiStore } from '@/store/ui-store';
 
 function CommandsPage() {
+  const { data: auth } = useAuthSessionQuery();
+  const isAdmin = Boolean(auth?.isAdmin);
   const { data, isLoading } = useCommandsQuery();
   const toggleMutation = useToggleCommandMutation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -93,10 +100,18 @@ function CommandsPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">301-Command Registry</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight">301-Command Registry</h1>
+            {!isAdmin ? (
+              <Badge variant="outline" className="text-[11px]">
+                Read-Only Showcase
+              </Badge>
+            ) : null}
+          </div>
           <p className="text-sm text-muted-foreground">
-            Manage all 15 categories, toggle availability optimistically, and inspect Cloud API
-            v21.0 vs Baileys adapter rules.
+            {isAdmin
+              ? 'Manage all 15 categories, toggle availability optimistically, and inspect Cloud API v21.0 vs Baileys adapter rules.'
+              : 'Jelajahi 301 perintah across 15 kategori dan lihat preview live !menu.'}
           </p>
         </div>
 
@@ -256,16 +271,25 @@ function CommandsPage() {
                         e.stopPropagation();
                       }}
                     >
-                      <Switch
-                        checked={cmd.enabled}
-                        onCheckedChange={(checked) =>
-                          toggleMutation.mutate({
-                            name: cmd.name,
-                            patch: { enabled: checked },
-                          })
-                        }
-                        aria-label={`Toggle !${cmd.name}`}
-                      />
+                      {isAdmin ? (
+                        <Switch
+                          checked={cmd.enabled}
+                          onCheckedChange={(checked) =>
+                            toggleMutation.mutate({
+                              name: cmd.name,
+                              patch: { enabled: checked },
+                            })
+                          }
+                          aria-label={`Toggle !${cmd.name}`}
+                        />
+                      ) : (
+                        <Badge
+                          variant={cmd.enabled ? 'secondary' : 'outline'}
+                          className="font-mono text-[10px]"
+                        >
+                          {cmd.enabled ? 'ACTIVE' : 'OFF'}
+                        </Badge>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

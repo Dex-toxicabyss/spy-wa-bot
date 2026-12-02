@@ -2,6 +2,7 @@ import type { MessageLogDto } from '@spy/shared';
 import { createFileRoute } from '@tanstack/react-router';
 import { RefreshCw, ScrollText } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { AdminCheckingSkeleton, AdminRequiredCard } from '@/components/admin-gate';
 import { AdapterBadge, LogStatusBadge } from '@/components/status-badges';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,9 +32,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useLogsQuery } from '@/lib/queries';
+import { useAuthSessionQuery, useLogsQuery } from '@/lib/queries';
 
-function LogsPage() {
+function LogsContent() {
   const { data, isLoading, refetch, isFetching } = useLogsQuery();
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [query, setQuery] = useState('');
@@ -211,6 +212,13 @@ function LogsPage() {
       </Sheet>
     </div>
   );
+}
+
+function LogsPage() {
+  const { data: auth, isLoading } = useAuthSessionQuery();
+  if (isLoading) return <AdminCheckingSkeleton />;
+  if (!auth?.isAdmin) return <AdminRequiredCard sectionName="Webhook Logs" />;
+  return <LogsContent />;
 }
 
 export const Route = createFileRoute('/logs')({

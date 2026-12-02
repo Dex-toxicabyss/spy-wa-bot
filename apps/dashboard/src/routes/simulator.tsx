@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
+import { AdminCheckingSkeleton, AdminRequiredCard } from '@/components/admin-gate';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -19,7 +20,11 @@ import {
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useBroadcastMutation, useSimulatorDispatchMutation } from '@/lib/queries';
+import {
+  useAuthSessionQuery,
+  useBroadcastMutation,
+  useSimulatorDispatchMutation,
+} from '@/lib/queries';
 import { useUiStore } from '@/store/ui-store';
 
 const SimFormSchema = z.object({
@@ -48,7 +53,7 @@ const QUICK_COMMANDS = [
   '!kick @6285711223344',
 ];
 
-function SimulatorPage() {
+function SimulatorContent() {
   const dispatchMut = useSimulatorDispatchMutation();
   const broadcastMut = useBroadcastMutation();
   const { simulatorHistory, appendSimulatorTurns, clearSimulatorHistory } = useUiStore();
@@ -362,6 +367,13 @@ function SimulatorPage() {
       </Tabs>
     </div>
   );
+}
+
+function SimulatorPage() {
+  const { data: auth, isLoading } = useAuthSessionQuery();
+  if (isLoading) return <AdminCheckingSkeleton />;
+  if (!auth?.isAdmin) return <AdminRequiredCard sectionName="Cloud Simulator & Broadcast" />;
+  return <SimulatorContent />;
 }
 
 export const Route = createFileRoute('/simulator')({

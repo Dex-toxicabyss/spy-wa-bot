@@ -97,6 +97,7 @@ model AutoRespon {
 
 model MessageLog {
   id              String   @id @default(cuid())
+  botId           String?
   waMessageId     String?
   direction       String   @default("INBOUND")
   senderPhone     String
@@ -112,6 +113,7 @@ model MessageLog {
   createdAt       DateTime @default(now())
 
   @@index([createdAt])
+  @@index([botId])
   @@index([commandName])
   @@index([status])
 }
@@ -145,4 +147,18 @@ model ActiveGameSession {
   attemptsLeft Int      @default(3)
   expiresAt    DateTime
   createdAt    DateTime @default(now())
+}
+
+model HostedBot {
+  id              String   @id @default(cuid())
+  botName         String
+  prefix          String   @default("!")
+  mode            String   @default("public")
+  ownerPhone      String
+  manageTokenHash String
+  messageCount    Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([createdAt])
 }

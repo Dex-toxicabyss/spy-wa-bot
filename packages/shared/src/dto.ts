@@ -75,6 +75,7 @@ export type LogExecutionStatus = z.infer<typeof LogExecutionStatusSchema>;
 
 export const MessageLogSchema = z.object({
   id: z.string(),
+  botId: z.string().nullable().optional(),
   waMessageId: z.string().nullable().optional(),
   direction: z.enum(['INBOUND', 'OUTBOUND']),
   senderPhone: z.string(),
@@ -222,6 +223,70 @@ export interface BaileysStatusDto {
     name?: string;
   } | null;
   lastError: string | null;
+}
+
+export interface AuthSessionDto {
+  authRequired: boolean;
+  adminKeyConfigured: boolean;
+  isAdmin: boolean;
+  multiBotEnabled: boolean;
+  maxUserBots: number;
+  activeUserBots: number;
+}
+
+export const CreateHostedBotSchema = z.object({
+  botName: z.string().trim().min(2).max(32),
+  prefix: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2)
+    .refine((val) => !/\s/.test(val), 'Prefix tidak boleh mengandung spasi'),
+  ownerPhone: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => v.length >= 8 && v.length <= 16, 'Nomor WhatsApp harus 8-16 digit'),
+  mode: BotModeSchema.default('public'),
+});
+export type CreateHostedBotDto = z.infer<typeof CreateHostedBotSchema>;
+
+export const UpdateHostedBotSchema = z.object({
+  botName: z.string().trim().min(2).max(32).optional(),
+  prefix: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2)
+    .refine((val) => !/\s/.test(val), 'Prefix tidak boleh mengandung spasi')
+    .optional(),
+  ownerPhone: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => v.length >= 8 && v.length <= 16, 'Nomor WhatsApp harus 8-16 digit')
+    .optional(),
+  mode: BotModeSchema.optional(),
+});
+export type UpdateHostedBotDto = z.infer<typeof UpdateHostedBotSchema>;
+
+export interface HostedBotPublicDto {
+  id: string;
+  botName: string;
+  prefix: string;
+  mode: BotMode;
+  ownerPhoneMasked: string;
+  connectionStatus: BaileysStatusDto['connectionStatus'];
+  connectedUser: BaileysStatusDto['connectedUser'];
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HostedBotDetailDto extends HostedBotPublicDto {
+  ownerPhone: string;
+  baileysStatus: BaileysStatusDto;
+  recentLogs: MessageLogDto[];
 }
 
 export const MetaWebhookPayloadSchema = z.object({

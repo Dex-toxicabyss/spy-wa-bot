@@ -14,6 +14,7 @@ import { registerApiRoutes } from './routes/api.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
 import { AnonymousChatService } from './services/anonymous-chat.js';
 import { GameEngine } from './services/game-engine.js';
+import { HostedBotManager } from './services/hosted-bot-manager.js';
 import { createBotStore } from './store/index.js';
 import { createDispatchQueue } from './workers/media-worker.js';
 
@@ -37,6 +38,7 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
   await app.register(cors, {
     origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(',').map((s) => s.trim()),
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Key', 'X-Bot-Token'],
   });
 
   const redisState =
@@ -92,6 +94,8 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
   );
 
   dispatcher = new CommandDispatcher(store, primaryAdapter, gameEngine, anonService, queue, env);
+  const hostedBotManager = new HostedBotManager({ env, store, dispatcher });
+  await hostedBotManager.initialize();
 
   await registerWebhookRoutes(app, { env, whatsappAdapter, queue });
   await registerApiRoutes(app, {
@@ -102,6 +106,7 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
     dispatcher,
     primaryAdapter,
     baileysAdapter,
+    hostedBotManager,
   });
 
   // Serve built dashboard SPA in production / unified container deploys
@@ -125,6 +130,7 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
   }
 
   const shutdown = async () => {
+    await hostedBotManager.shutdown();
     if (baileysAdapter) {
       await baileysAdapter.disconnect();
     }

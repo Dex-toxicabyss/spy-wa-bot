@@ -5,6 +5,7 @@ import { Coins, Crown, ShieldBan, Ticket, UserCheck, Users } from 'lucide-react'
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
+import { AdminCheckingSkeleton, AdminRequiredCard } from '@/components/admin-gate';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,7 +29,12 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useSessionsQuery, useUpdateUserMutation, useUsersQuery } from '@/lib/queries';
+import {
+  useAuthSessionQuery,
+  useSessionsQuery,
+  useUpdateUserMutation,
+  useUsersQuery,
+} from '@/lib/queries';
 
 const EditUserSchema = z.object({
   points: z.coerce.number().int().min(0),
@@ -37,7 +43,7 @@ const EditUserSchema = z.object({
 });
 type EditUserValues = z.infer<typeof EditUserSchema>;
 
-function UsersPage() {
+function UsersContent() {
   const { data, isLoading } = useUsersQuery();
   const { data: sessionsData } = useSessionsQuery();
   const updateUser = useUpdateUserMutation();
@@ -297,6 +303,13 @@ function UsersPage() {
       </Dialog>
     </div>
   );
+}
+
+function UsersPage() {
+  const { data: auth, isLoading } = useAuthSessionQuery();
+  if (isLoading) return <AdminCheckingSkeleton />;
+  if (!auth?.isAdmin) return <AdminRequiredCard sectionName="Users & Economy" />;
+  return <UsersContent />;
 }
 
 export const Route = createFileRoute('/users')({

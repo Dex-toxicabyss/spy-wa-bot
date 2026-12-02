@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
+import { AdminCheckingSkeleton, AdminRequiredCard } from '@/components/admin-gate';
 import { BaileysLinkerCard } from '@/components/baileys-linker-card';
 import { HealthPill } from '@/components/status-badges';
 import { Badge } from '@/components/ui/badge';
@@ -21,7 +22,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { API_BASE_URL } from '@/lib/api';
-import { useSettingsQuery, useUpdateSettingsMutation } from '@/lib/queries';
+import { useAuthSessionQuery, useSettingsQuery, useUpdateSettingsMutation } from '@/lib/queries';
 
 const SettingsFormSchema = z.object({
   botName: z.string().min(1).max(40),
@@ -36,7 +37,7 @@ const SettingsFormSchema = z.object({
 });
 type SettingsFormValues = z.infer<typeof SettingsFormSchema>;
 
-function SettingsPage() {
+function SettingsContent() {
   const { data, isLoading } = useSettingsQuery();
   const updateSettings = useUpdateSettingsMutation();
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -325,6 +326,13 @@ function SettingsPage() {
       </div>
     </div>
   );
+}
+
+function SettingsPage() {
+  const { data: auth, isLoading } = useAuthSessionQuery();
+  if (isLoading) return <AdminCheckingSkeleton />;
+  if (!auth?.isAdmin) return <AdminRequiredCard sectionName="Settings & Queue" />;
+  return <SettingsContent />;
 }
 
 export const Route = createFileRoute('/settings')({

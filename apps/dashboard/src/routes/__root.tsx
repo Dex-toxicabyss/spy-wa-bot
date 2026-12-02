@@ -1,20 +1,27 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { createRootRoute, Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import {
   Activity,
   Bot,
   Command as CommandIcon,
+  KeyRound,
   LayoutDashboard,
+  Lock,
+  LogOut,
   Menu,
   MessageSquareCode,
   ScrollText,
   Search,
   Settings,
+  Smartphone,
   TerminalSquare,
+  Unlock,
   Users,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import { Toaster } from 'sonner';
+import { Toaster, toast } from 'sonner';
+import { AdminLoginDialog } from '@/components/admin-gate';
 import { RouteErrorFallback } from '@/components/status-badges';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,22 +36,33 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { useCommandsQuery, useOverviewQuery } from '@/lib/queries';
+import { useAuthSessionQuery, useCommandsQuery, useOverviewQuery } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { useUiStore } from '@/store/ui-store';
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard },
-  { to: '/commands', label: '301 Commands', icon: TerminalSquare },
-  { to: '/users', label: 'Users & Economy', icon: Users },
-  { to: '/logs', label: 'Webhook Logs', icon: ScrollText },
-  { to: '/simulator', label: 'Cloud Simulator', icon: MessageSquareCode },
-  { to: '/settings', label: 'Settings & Queue', icon: Settings },
+  { to: '/', label: 'Overview', icon: LayoutDashboard, adminOnly: false },
+  { to: '/bots', label: 'Create Your Bot', icon: Smartphone, adminOnly: false },
+  { to: '/commands', label: '301 Commands', icon: TerminalSquare, adminOnly: false },
+  { to: '/users', label: 'Users & Economy', icon: Users, adminOnly: true },
+  { to: '/logs', label: 'Webhook Logs', icon: ScrollText, adminOnly: true },
+  { to: '/simulator', label: 'Cloud Simulator', icon: MessageSquareCode, adminOnly: true },
+  { to: '/settings', label: 'Settings & Queue', icon: Settings, adminOnly: true },
 ] as const;
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+  const qc = useQueryClient();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { data: overview } = useOverviewQuery();
+  const { data: auth } = useAuthSessionQuery();
+  const isAdmin = Boolean(auth?.isAdmin);
+  const { data: overview } = useOverviewQuery(isAdmin);
+  const { setAdminLoginOpen, clearAdminKey } = useUiStore();
+
+  const handleLogoutAdmin = () => {
+    clearAdminKey();
+    void qc.invalidateQueries();
+    toast.success('Keluar dari mode Admin');
+  };
 
   return (
     <div className="flex h-full flex-col justify-between bg-sidebar p-4">
@@ -60,7 +78,9 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                 v21.0
               </Badge>
             </div>
-            <p className="text-[11px] text-muted-foreground">Meta Cloud API Console</p>
+            <p className="text-[11px] text-muted-foreground">
+              {isAdmin ? 'Admin Console' : 'Bot Studio & Showcase'}
+            </p>
           </div>
         </div>
 
@@ -68,48 +88,88 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.to;
+            const locked = item.adminOnly && !isAdmin;
             return (
               <Link
                 key={item.to}
                 to={item.to}
                 onClick={onNavigate}
                 className={cn(
-                  'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                  'flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
                   active
                     ? 'bg-primary text-primary-foreground shadow-xs'
                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                 )}
               >
-                <Icon className="size-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex items-center gap-2.5">
+                  <Icon className="size-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {locked ? <Lock className="size-3.5 opacity-60" /> : null}
               </Link>
             );
           })}
         </nav>
       </div>
 
-      <div className="space-y-2.5 rounded-xl border bg-card p-3 text-xs">
-        <div className="flex items-center justify-between">
-          <span className="font-medium text-foreground">Adapter Status</span>
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-700">
-            <span className="size-1.5 rounded-full bg-emerald-500" />
-            {overview?.botHealth.status === 'healthy' ? 'ONLINE' : 'SYNCING'}
-          </span>
-        </div>
-        <Separator />
-        <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-          <div className="text-muted-foreground">Cloud Ready</div>
-          <div className="text-right font-semibold text-foreground">
-            {overview?.metrics.cloudApiSupportedCount ?? 260}
+      <div className="space-y-3">
+        <div className="space-y-2 rounded-xl border bg-card p-3 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-foreground">Access Mode</span>
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-700">
+              {isAdmin ? <Unlock className="size-3" /> : <Lock className="size-3 text-amber-600" />}
+              {isAdmin ? 'ADMIN' : 'PUBLIC'}
+            </span>
           </div>
-          <div className="text-muted-foreground">Baileys Guard</div>
-          <div className="text-right font-semibold text-amber-700">
-            {overview?.metrics.baileysOnlyCount ?? 41}
-          </div>
-          <div className="text-muted-foreground">Storage</div>
-          <div className="text-right font-semibold uppercase text-foreground">
-            {overview?.botHealth.storageMode ?? 'auto'}
-          </div>
+          <Separator />
+          {isAdmin ? (
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+              <div className="text-muted-foreground">Cloud Ready</div>
+              <div className="text-right font-semibold text-foreground">
+                {overview?.metrics.cloudApiSupportedCount ?? 260}
+              </div>
+              <div className="text-muted-foreground">Baileys Guard</div>
+              <div className="text-right font-semibold text-amber-700">
+                {overview?.metrics.baileysOnlyCount ?? 41}
+              </div>
+              <div className="text-muted-foreground">User Bots</div>
+              <div className="text-right font-semibold text-foreground">
+                {auth?.activeUserBots ?? 0}/{auth?.maxUserBots ?? 5}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1 text-[11px] text-muted-foreground">
+              <p>
+                Mode publik aktif. Pengunjung hanya bisa lihat 301 command & buat bot WA sendiri.
+              </p>
+              <p className="font-mono text-foreground">
+                Hosted Slots: {auth?.activeUserBots ?? 0}/{auth?.maxUserBots ?? 5}
+              </p>
+            </div>
+          )}
+
+          {auth?.authRequired ? (
+            isAdmin ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleLogoutAdmin}
+                className="w-full gap-1.5 text-xs"
+              >
+                <LogOut className="size-3.5" />
+                Keluar Admin
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                onClick={() => setAdminLoginOpen(true)}
+                className="w-full gap-1.5 text-xs"
+              >
+                <KeyRound className="size-3.5" />
+                Admin Login
+              </Button>
+            )
+          ) : null}
         </div>
       </div>
     </div>
@@ -118,9 +178,11 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
 function RootLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { paletteOpen, setPaletteOpen, setCommandSearch } = useUiStore();
+  const { paletteOpen, setPaletteOpen, setCommandSearch, setAdminLoginOpen } = useUiStore();
   const navigate = useNavigate();
-  const { data: overview } = useOverviewQuery();
+  const { data: auth } = useAuthSessionQuery();
+  const isAdmin = Boolean(auth?.isAdmin);
+  const { data: overview } = useOverviewQuery(isAdmin);
   const { data: commandsData } = useCommandsQuery();
 
   useEffect(() => {
@@ -169,13 +231,24 @@ function RootLayout() {
                 </span>
                 <span className="hidden sm:inline">•</span>
                 <span className="font-mono tabular-nums text-foreground">
-                  {overview?.metrics.enabledCommands ?? 301}/
-                  {overview?.metrics.totalCommands ?? 301} active
+                  {overview?.metrics.enabledCommands ?? commandsData?.total ?? 301} commands
                 </span>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
+              {auth?.authRequired && !isAdmin ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAdminLoginOpen(true)}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <KeyRound className="size-3.5" />
+                  <span className="hidden sm:inline">Admin Login</span>
+                </Button>
+              ) : null}
+
               <Button
                 variant="outline"
                 size="sm"
@@ -184,7 +257,7 @@ function RootLayout() {
               >
                 <Search className="size-3.5" />
                 <span className="hidden sm:inline">Jump to route or command...</span>
-                <kbd className="hidden rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] sm:inline-flex items-center gap-0.5">
+                <kbd className="hidden items-center gap-0.5 rounded border bg-muted px-1.5 py-0.5 font-mono text-[10px] sm:inline-flex">
                   <CommandIcon className="size-2.5" />K
                 </kbd>
               </Button>
@@ -204,7 +277,7 @@ function RootLayout() {
         <CommandList>
           <CommandEmpty>No matching route or command found.</CommandEmpty>
           <CommandGroup heading="Pages">
-            {NAV_ITEMS.map((item) => (
+            {NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => (
               <CommandItem
                 key={item.to}
                 onSelect={() => {
@@ -238,6 +311,7 @@ function RootLayout() {
         </CommandList>
       </CommandDialog>
 
+      <AdminLoginDialog />
       <Toaster position="bottom-right" richColors />
     </TooltipProvider>
   );

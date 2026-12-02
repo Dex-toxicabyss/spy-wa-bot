@@ -2,11 +2,13 @@ import {
   BotConfigUpdateSchema,
   BroadcastRequestSchema,
   CommandUpdateSchema,
+  CreateHostedBotSchema,
   SimulatorDispatchSchema,
   UpdateBotUserSchema,
+  UpdateHostedBotSchema,
   formatSpyMenu,
 } from '@spy/shared';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { BaileysAdapter } from '../adapters/baileys.js';
 import { BaileysAdapterPlaceholder } from '../adapters/baileys-stub.js';
@@ -14,6 +16,13 @@ import { SimulatorAdapter } from '../adapters/simulator.js';
 import type { MessagingAdapter } from '../adapters/types.js';
 import type { AppEnv } from '../config/env.js';
 import type { CommandDispatcher } from '../core/dispatcher.js';
+import {
+  extractBotToken,
+  requireAdmin,
+  resolveAuthSession,
+  timingSafeEqualText,
+} from '../security/auth.js';
+import { HostedBotError, type HostedBotManager } from '../services/hosted-bot-manager.js';
 import type { BotStore } from '../store/types.js';
 import type { DispatchQueueController } from '../workers/media-worker.js';
 
@@ -25,17 +34,55 @@ export interface ApiRouteDeps {
   dispatcher: CommandDispatcher;
   primaryAdapter: MessagingAdapter;
   baileysAdapter: BaileysAdapter | null;
+  hostedBotManager: HostedBotManager;
 }
 
 const PairingCodeBodySchema = z.object({
   phoneNumber: z.string().min(8).max(20),
 });
 
+const AdminVerifyBodySchema = z.object({
+  key: z.string().min(1),
+});
+
 export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps): Promise<void> {
   const baileysPlaceholder = new BaileysAdapterPlaceholder();
 
-  app.get('/api/health', async () => {
-    const queueStats = await deps.queue.getStats();
+  async function withHostedBotAuth<T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    botId: string,
+    fn: () => Promise<T>,
+  ): Promise<T | void> {
+    try {
+      const auth = resolveAuthSession(deps.env, request, 0);
+      await deps.hostedBotManager.authorizeBot(botId, extractBotToken(request), auth.isAdmin);
+      return await fn();
+    } catch (err) {
+      if (err instanceof HostedBotError) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      throw err;
+    }
+  }
+
+  // Public health check (sanitized: never leaks QR code or admin secrets)
+  app.get('/api/health', async (request) => {
+    const [queueStats, activeUserBots] = await Promise.all([
+      deps.queue.getStats(),
+      deps.hostedBotManager.countBots(),
+    ]);
+    const auth = resolveAuthSession(deps.env, request, activeUserBots);
+    const baileysStatus = deps.baileysAdapter
+      ? deps.baileysAdapter.getStatus()
+      : {
+          adapterMode: deps.env.WHATSAPP_ADAPTER,
+          connectionStatus: 'disabled' as const,
+          qrDataUrl: null,
+          connectedUser: null,
+          lastError: null,
+        };
+
     return {
       status: 'ok',
       service: '@spy/bot-api',
@@ -46,13 +93,174 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
       graphVersion: deps.env.WHATSAPP_GRAPH_VERSION,
       dryRunMode: deps.env.WHATSAPP_DRY_RUN,
       uptimeSeconds: Math.floor(process.uptime()),
-      baileysPlugin: deps.baileysAdapter
-        ? deps.baileysAdapter.getStatus()
-        : baileysPlaceholder.getStatus(),
+      auth,
+      baileysPlugin: auth.isAdmin
+        ? baileysStatus
+        : {
+            adapterMode: baileysStatus.adapterMode,
+            connectionStatus: baileysStatus.connectionStatus,
+            qrDataUrl: null,
+            connectedUser: null,
+            lastError: null,
+          },
     };
   });
 
-  app.get('/api/baileys/status', async () => {
+  // Public auth status & verification endpoints
+  app.get('/api/auth/session', async (request) => {
+    const count = await deps.hostedBotManager.countBots();
+    return resolveAuthSession(deps.env, request, count);
+  });
+
+  app.post('/api/auth/verify', async (request, reply) => {
+    const count = await deps.hostedBotManager.countBots();
+    const current = resolveAuthSession(deps.env, undefined, count);
+    if (!current.authRequired) {
+      return { ok: true, ...current, isAdmin: true };
+    }
+    if (!current.adminKeyConfigured) {
+      return reply.code(403).send({
+        error: 'ADMIN_API_KEY belum diset di environment server (Railway Variables).',
+      });
+    }
+    const parsed = AdminVerifyBodySchema.safeParse(request.body);
+    if (!parsed.success || !timingSafeEqualText(parsed.data.key.trim(), deps.env.ADMIN_API_KEY.trim())) {
+      return reply.code(401).send({ error: 'Password / Admin Key salah.' });
+    }
+    return {
+      ok: true,
+      ...current,
+      isAdmin: true,
+    };
+  });
+
+  // Public 301-Command showcase & live !menu box preview (Opsi 3)
+  app.get('/api/commands', async () => {
+    const commands = await deps.store.listCommands();
+    return {
+      total: commands.length,
+      cloudApiSupported: commands.filter((c) => c.cloudApiSupported).length,
+      baileysOnly: commands.filter((c) => !c.cloudApiSupported).length,
+      items: commands,
+    };
+  });
+
+  app.get('/api/commands/menu-preview', async (request) => {
+    const query = request.query as { senderName?: string; prefix?: string; botName?: string };
+    const [config, commands] = await Promise.all([
+      deps.store.getConfig(),
+      deps.store.listCommands(),
+    ]);
+    const customPrefix = query.prefix?.trim().slice(0, 2) || config.prefix;
+    const customBotName = query.botName?.trim().slice(0, 32) || config.botName;
+    const text = formatSpyMenu({
+      botName: customBotName,
+      senderName: query.senderName || 'Visitor',
+      prefix: customPrefix,
+      commands,
+      onlyEnabled: true,
+      onlyCloudApi: config.cloudApiOnlyMenu,
+    });
+    return {
+      prefix: customPrefix,
+      activeCount: commands.filter(
+        (c) => c.enabled && (!config.cloudApiOnlyMenu || c.cloudApiSupported),
+      ).length,
+      text,
+    };
+  });
+
+  // Public Multi-Bot Studio & per-bot token-isolated controls
+  app.get('/api/bots', async () => {
+    const items = await deps.hostedBotManager.listPublicBots();
+    return {
+      enabled: deps.env.MULTI_BOT_ENABLED,
+      maxUserBots: deps.env.MAX_USER_BOTS,
+      total: items.length,
+      items,
+    };
+  });
+
+  app.post('/api/bots', async (request, reply) => {
+    const parsed = CreateHostedBotSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Data bot tidak valid', issues: parsed.error.issues });
+    }
+    try {
+      const created = await deps.hostedBotManager.createBot(parsed.data);
+      return reply.code(201).send(created);
+    } catch (err) {
+      if (err instanceof HostedBotError) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/bots/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    return withHostedBotAuth(request, reply, id, () => deps.hostedBotManager.getBotDetail(id));
+  });
+
+  app.patch('/api/bots/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = UpdateHostedBotSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Update bot tidak valid', issues: parsed.error.issues });
+    }
+    return withHostedBotAuth(request, reply, id, () =>
+      deps.hostedBotManager.updateBot(id, parsed.data),
+    );
+  });
+
+  app.post('/api/bots/:id/connect', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    return withHostedBotAuth(request, reply, id, async () => ({
+      ok: true,
+      status: await deps.hostedBotManager.connectBot(id),
+    }));
+  });
+
+  app.post('/api/bots/:id/pairing-code', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = PairingCodeBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Nomor HP tidak valid', issues: parsed.error.issues });
+    }
+    return withHostedBotAuth(request, reply, id, async () => ({
+      code: await deps.hostedBotManager.requestPairingCode(id, parsed.data.phoneNumber),
+    }));
+  });
+
+  app.post('/api/bots/:id/logout', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    return withHostedBotAuth(request, reply, id, async () => ({
+      ok: true,
+      status: await deps.hostedBotManager.logoutBot(id),
+    }));
+  });
+
+  app.delete('/api/bots/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    return withHostedBotAuth(request, reply, id, async () => ({
+      ok: await deps.hostedBotManager.deleteBot(id),
+    }));
+  });
+
+  app.post('/api/bots/:id/simulate', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const parsed = SimulatorDispatchSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid simulator payload', issues: parsed.error.issues });
+    }
+    return withHostedBotAuth(request, reply, id, () =>
+      deps.hostedBotManager.simulateBot(id, parsed.data),
+    );
+  });
+
+  // Strict Admin-Only routes (protected by ADMIN_API_KEY)
+  app.get('/api/baileys/status', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     if (!deps.baileysAdapter) {
       return {
         adapterMode: deps.env.WHATSAPP_ADAPTER,
@@ -65,7 +273,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     return deps.baileysAdapter.getStatus();
   });
 
-  app.post('/api/baileys/connect', async () => {
+  app.post('/api/baileys/connect', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     if (!deps.baileysAdapter) {
       return { ok: false, message: 'Set WHATSAPP_ADAPTER=baileys di .env untuk mengaktifkan Baileys.' };
     }
@@ -74,6 +283,7 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
   });
 
   app.post('/api/baileys/pairing-code', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     if (!deps.baileysAdapter) {
       return reply.code(400).send({ error: 'Baileys adapter is disabled.' });
     }
@@ -85,7 +295,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     return { code };
   });
 
-  app.post('/api/baileys/logout', async () => {
+  app.post('/api/baileys/logout', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     if (!deps.baileysAdapter) {
       return { ok: true };
     }
@@ -93,7 +304,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     return { ok: true, status: deps.baileysAdapter.getStatus() };
   });
 
-  app.get('/api/overview', async () => {
+  app.get('/api/overview', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const [config, queueStats] = await Promise.all([
       deps.store.getConfig(),
       deps.queue.getStats(),
@@ -112,40 +324,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     );
   });
 
-  app.get('/api/commands', async () => {
-    const commands = await deps.store.listCommands();
-    return {
-      total: commands.length,
-      cloudApiSupported: commands.filter((c) => c.cloudApiSupported).length,
-      baileysOnly: commands.filter((c) => !c.cloudApiSupported).length,
-      items: commands,
-    };
-  });
-
-  app.get('/api/commands/menu-preview', async (request) => {
-    const query = request.query as { senderName?: string };
-    const [config, commands] = await Promise.all([
-      deps.store.getConfig(),
-      deps.store.listCommands(),
-    ]);
-    const text = formatSpyMenu({
-      botName: config.botName,
-      senderName: query.senderName || 'Admin',
-      prefix: config.prefix,
-      commands,
-      onlyEnabled: true,
-      onlyCloudApi: config.cloudApiOnlyMenu,
-    });
-    return {
-      prefix: config.prefix,
-      activeCount: commands.filter(
-        (c) => c.enabled && (!config.cloudApiOnlyMenu || c.cloudApiSupported),
-      ).length,
-      text,
-    };
-  });
-
   app.patch('/api/commands/:name', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const { name } = request.params as { name: string };
     const parsed = CommandUpdateSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -158,12 +338,14 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     return updated;
   });
 
-  app.get('/api/users', async () => {
+  app.get('/api/users', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const users = await deps.store.listUsers();
     return { total: users.length, items: users };
   });
 
   app.patch('/api/users/:phone', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const { phone } = request.params as { phone: string };
     const parsed = UpdateBotUserSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -176,14 +358,16 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     return updated;
   });
 
-  app.get('/api/logs', async (request) => {
+  app.get('/api/logs', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const query = request.query as { limit?: string };
     const limit = Math.min(300, Math.max(1, Number.parseInt(query.limit || '100', 10) || 100));
     const logs = await deps.store.listLogs(limit);
     return { total: logs.length, items: logs };
   });
 
-  app.get('/api/sessions', async () => {
+  app.get('/api/sessions', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const [anonSessions, redeemCodes, autoRespon, activeGames, queueStats] = await Promise.all([
       deps.store.listAnonSessions(),
       deps.store.listRedeemCodes(),
@@ -200,7 +384,8 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     };
   });
 
-  app.get('/api/settings', async () => {
+  app.get('/api/settings', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const [config, queueStats] = await Promise.all([
       deps.store.getConfig(),
       deps.queue.getStats(),
@@ -235,6 +420,7 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
   });
 
   app.patch('/api/settings', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const parsed = BotConfigUpdateSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid settings update', issues: parsed.error.issues });
@@ -243,6 +429,7 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
   });
 
   app.post('/api/simulator/dispatch', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const parsed = SimulatorDispatchSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid simulator payload', issues: parsed.error.issues });
@@ -310,6 +497,7 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
   });
 
   app.post('/api/broadcast', async (request, reply) => {
+    if (!requireAdmin(deps.env, request, reply)) return;
     const parsed = BroadcastRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid broadcast payload', issues: parsed.error.issues });

@@ -31,6 +31,7 @@ export interface BaileysInboundEvent {
 export interface BaileysAdapterOptions {
   authDir: string;
   adapterMode: 'cloud' | 'baileys' | 'both';
+  maxUnlinkedQrCycles?: number;
   onMessage: (event: BaileysInboundEvent) => Promise<void>;
 }
 
@@ -40,6 +41,7 @@ export class BaileysAdapter implements MessagingAdapter {
 
   private readonly authDir: string;
   private readonly adapterMode: 'cloud' | 'baileys' | 'both';
+  private readonly maxUnlinkedQrCycles?: number;
   private readonly onMessage: (event: BaileysInboundEvent) => Promise<void>;
   private readonly logger = pino({ level: 'silent' });
   private readonly sentMessageIds = new Set<string>();
@@ -47,6 +49,7 @@ export class BaileysAdapter implements MessagingAdapter {
 
   private sock: WASocket | null = null;
   private connectionGeneration = 0;
+  private unlinkedQrCount = 0;
   private status: BaileysStatusDto['connectionStatus'] = 'disconnected';
   private qrDataUrl: string | null = null;
   private connectedUser: BaileysStatusDto['connectedUser'] = null;
@@ -57,6 +60,7 @@ export class BaileysAdapter implements MessagingAdapter {
   constructor(options: BaileysAdapterOptions) {
     this.authDir = path.resolve(options.authDir);
     this.adapterMode = options.adapterMode;
+    this.maxUnlinkedQrCycles = options.maxUnlinkedQrCycles;
     this.onMessage = options.onMessage;
   }
 
@@ -117,6 +121,7 @@ export class BaileysAdapter implements MessagingAdapter {
     this.sock = null;
 
     this.intentionallyClosed = false;
+    this.unlinkedQrCount = 0;
     this.status = 'connecting';
     this.lastError = null;
 
@@ -156,6 +161,16 @@ export class BaileysAdapter implements MessagingAdapter {
         if (this.connectionGeneration !== generation) return;
 
         if (update.qr) {
+          this.unlinkedQrCount += 1;
+          if (this.maxUnlinkedQrCycles && this.unlinkedQrCount > this.maxUnlinkedQrCycles) {
+            this.intentionallyClosed = true;
+            this.status = 'disconnected';
+            this.qrDataUrl = null;
+            this.lastError = 'QR kedaluwarsa karena belum di-scan. Klik Connect & Generate QR untuk membuat QR baru.';
+            this.cleanupSocket(sock);
+            this.sock = null;
+            return;
+          }
           this.status = 'qr_ready';
           this.lastError = null;
           this.qrDataUrl = await QRCode.toDataURL(update.qr, { width: 320, margin: 2 });
@@ -164,6 +179,7 @@ export class BaileysAdapter implements MessagingAdapter {
         }
 
         if (update.connection === 'open') {
+          this.unlinkedQrCount = 0;
           this.status = 'connected';
           this.qrDataUrl = null;
           this.lastError = null;

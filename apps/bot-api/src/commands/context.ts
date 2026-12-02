@@ -8,6 +8,7 @@ import type { BotStore, BotUserRecord } from '../store/types.js';
 import type { DispatchQueueController } from '../workers/media-worker.js';
 
 export interface CommandExecutionContext {
+  botId?: string | null;
   store: BotStore;
   adapter: MessagingAdapter;
   config: BotConfigDto;

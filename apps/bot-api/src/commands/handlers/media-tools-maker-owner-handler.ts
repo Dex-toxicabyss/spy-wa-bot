@@ -336,6 +336,12 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
     return msg;
   }
 
+  if (ctx.botId) {
+    const msg = `🔒 Perintah admin global *${prefix}${name}* hanya dapat dijalankan dari bot utama.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
   if (name === 'addlimit' || name === 'dellimit') {
     if (!targetPhone || !amount) {
       const msg = `Gunakan: *${prefix}${name} <nomor> <jumlah>*`;

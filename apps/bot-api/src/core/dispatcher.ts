@@ -34,6 +34,7 @@ import type { BotStore } from '../store/types.js';
 import type { DispatchQueueController } from '../workers/media-worker.js';
 
 export interface InboundDispatchInput {
+  botId?: string | null;
   senderPhone: string;
   senderName: string;
   replyJid?: string;
@@ -44,6 +45,8 @@ export interface InboundDispatchInput {
   payloadJson?: unknown;
   adapterOverride?: MessagingAdapter;
   baileysSocket?: WASocket | null;
+  storeOverride?: BotStore;
+  ownerNumbersOverride?: string[];
 }
 
 export interface InboundDispatchOutcome {
@@ -122,11 +125,17 @@ export class CommandDispatcher {
 
   async dispatchMessage(input: InboundDispatchInput): Promise<InboundDispatchOutcome> {
     const startedAtMs = Date.now();
+    const activeStore = input.storeOverride ?? this.store;
+    const ownerNumbers = input.ownerNumbersOverride ?? this.env.BOT_OWNER_NUMBERS;
+    const scopedEnv: AppEnv =
+      ownerNumbers === this.env.BOT_OWNER_NUMBERS
+        ? this.env
+        : { ...this.env, BOT_OWNER_NUMBERS: ownerNumbers };
     const rawAdapter = input.adapterOverride ?? this.defaultAdapter;
     const adapter = wrapReplyTargetAdapter(rawAdapter, input.senderPhone, input.replyJid);
-    const config = await this.store.getConfig();
-    const user = await this.store.getOrCreateUser(input.senderPhone, input.senderName);
-    const isOwner = this.env.BOT_OWNER_NUMBERS.includes(input.senderPhone);
+    const config = await activeStore.getConfig();
+    const user = await activeStore.getOrCreateUser(input.senderPhone, input.senderName);
+    const isOwner = ownerNumbers.includes(input.senderPhone);
     const rawText = input.messageText.trim();
 
     if (config.autoReadMessages && input.waMessageId) {
@@ -141,7 +150,8 @@ export class CommandDispatcher {
       cloudApiSupported: boolean | null,
     ): Promise<InboundDispatchOutcome> => {
       const latencyMs = Math.max(1, Date.now() - startedAtMs);
-      const logEntry = await this.store.appendLog({
+      const logEntry = await activeStore.appendLog({
+        botId: input.botId ?? null,
         waMessageId: input.waMessageId ?? null,
         direction: 'INBOUND',
         senderPhone: input.senderPhone,
@@ -173,7 +183,7 @@ export class CommandDispatcher {
     const isPrefixed = rawText.startsWith(config.prefix);
 
     if (!isPrefixed) {
-      const autoRespon = await this.store.findAutoRespon(rawText);
+      const autoRespon = await activeStore.findAutoRespon(rawText);
       if (autoRespon) {
         await adapter.sendText(input.senderPhone, autoRespon.reply, input.waMessageId);
         return finalize('AUTO_RESPON', null, null, autoRespon.reply, true);
@@ -193,7 +203,7 @@ export class CommandDispatcher {
       const gameEval = await this.gameEngine.evaluateGuess(input.senderPhone, rawText);
       if (gameEval.handled) {
         if (gameEval.pointsAwarded || gameEval.expAwarded) {
-          await this.store.updateUser(user.phone, {
+          await activeStore.updateUser(user.phone, {
             pointsDelta: gameEval.pointsAwarded ?? 0,
             exp: user.exp + (gameEval.expAwarded ?? 0),
           });
@@ -233,7 +243,7 @@ export class CommandDispatcher {
     const args = parts.slice(1);
     const rawArgs = withoutPrefix.slice(cmdToken.length).trim();
 
-    const cmd = await this.store.getCommand(cmdToken);
+    const cmd = await activeStore.getCommand(cmdToken);
     if (!cmd) {
       const msg = `❓ Command *${config.prefix}${cmdToken}* tidak dikenal. Ketik *${config.prefix}menu* untuk melihat daftar perintah.`;
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
@@ -274,7 +284,7 @@ export class CommandDispatcher {
     }
 
     if (!isOwner && cmd.cooldownSeconds > 0) {
-      const cd = await this.store.checkCooldown(input.senderPhone, cmd.name, cmd.cooldownSeconds);
+      const cd = await activeStore.checkCooldown(input.senderPhone, cmd.name, cmd.cooldownSeconds);
       if (!cd.allowed) {
         const msg = `⏳ Cooldown *${config.prefix}${cmd.name}*: tunggu ${cd.remainingSeconds} detik lagi.`;
         await adapter.sendText(input.senderPhone, msg, input.waMessageId);
@@ -289,13 +299,14 @@ export class CommandDispatcher {
     }
 
     if (!isOwner && cmd.limitCost > 0 && !user.premium) {
-      await this.store.updateUser(user.phone, {
+      await activeStore.updateUser(user.phone, {
         limitRemaining: Math.max(0, user.limitRemaining - cmd.limitCost),
       });
     }
 
     const ctx: CommandExecutionContext = {
-      store: this.store,
+      botId: input.botId ?? null,
+      store: activeStore,
       adapter,
       config,
       user,
@@ -313,7 +324,7 @@ export class CommandDispatcher {
       gameEngine: this.gameEngine,
       anonService: this.anonService,
       queue: this.queue,
-      env: this.env,
+      env: scopedEnv,
       startedAtMs,
     };
 
@@ -372,8 +383,8 @@ export class CommandDispatcher {
       }
 
       await Promise.all([
-        this.store.incrementCommandUsage(cmd.name),
-        this.store.updateUser(user.phone, {
+        activeStore.incrementCommandUsage(cmd.name),
+        activeStore.updateUser(user.phone, {
           commandCountDelta: 1,
           exp: user.exp + 5,
         }),

@@ -17,6 +17,9 @@ import type {
   BotStore,
   BotUserMutation,
   BotUserRecord,
+  HostedBotCreateInput,
+  HostedBotRecord,
+  HostedBotUpdateInput,
   RedeemResult,
 } from './types.js';
 
@@ -33,6 +36,7 @@ export class MemoryBotStore implements BotStore {
   private cooldowns = new Map<string, number>();
   private activeGames = new Map<string, ActiveGameState>();
   private anonSessions = new Map<string, AnonSessionDto & { consentedPhones: Set<string> }>();
+  private hostedBots = new Map<string, HostedBotRecord>();
 
   constructor(initialConfig?: Partial<BotConfigDto>) {
     this.config = {
@@ -603,6 +607,7 @@ export class MemoryBotStore implements BotStore {
   async appendLog(entry: Omit<MessageLogDto, 'id' | 'createdAt'>): Promise<MessageLogDto> {
     const item: MessageLogDto = {
       ...entry,
+      botId: entry.botId ?? null,
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
     };
@@ -611,8 +616,57 @@ export class MemoryBotStore implements BotStore {
     return item;
   }
 
-  async listLogs(limit = 100): Promise<MessageLogDto[]> {
-    return this.logs.slice(0, limit);
+  async listLogs(limit = 100, botId?: string | null): Promise<MessageLogDto[]> {
+    const filtered = botId === undefined ? this.logs : this.logs.filter((l) => (l.botId ?? null) === botId);
+    return filtered.slice(0, limit);
+  }
+
+  async listHostedBots(): Promise<HostedBotRecord[]> {
+    return Array.from(this.hostedBots.values())
+      .map((b) => ({ ...b }))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async getHostedBot(id: string): Promise<HostedBotRecord | null> {
+    const found = this.hostedBots.get(id);
+    return found ? { ...found } : null;
+  }
+
+  async createHostedBot(input: HostedBotCreateInput): Promise<HostedBotRecord> {
+    const now = new Date().toISOString();
+    const record: HostedBotRecord = {
+      id: input.id ?? crypto.randomUUID().slice(0, 12),
+      botName: input.botName,
+      prefix: input.prefix,
+      mode: input.mode,
+      ownerPhone: input.ownerPhone,
+      manageTokenHash: input.manageTokenHash,
+      messageCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.hostedBots.set(record.id, record);
+    return { ...record };
+  }
+
+  async updateHostedBot(id: string, patch: HostedBotUpdateInput): Promise<HostedBotRecord | null> {
+    const current = this.hostedBots.get(id);
+    if (!current) return null;
+    const updated: HostedBotRecord = {
+      ...current,
+      ...(patch.botName !== undefined ? { botName: patch.botName } : {}),
+      ...(patch.prefix !== undefined ? { prefix: patch.prefix } : {}),
+      ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+      ...(patch.ownerPhone !== undefined ? { ownerPhone: patch.ownerPhone } : {}),
+      messageCount: current.messageCount + (patch.messageCountDelta ?? 0),
+      updatedAt: new Date().toISOString(),
+    };
+    this.hostedBots.set(id, updated);
+    return { ...updated };
+  }
+
+  async deleteHostedBot(id: string): Promise<boolean> {
+    return this.hostedBots.delete(id);
   }
 
   async getActiveGame(phone: string): Promise<ActiveGameState | null> {

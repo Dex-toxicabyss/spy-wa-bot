@@ -3,6 +3,7 @@ import type {
   AutoResponDto,
   BotConfigDto,
   BotConfigUpdateDto,
+  BotMode,
   BotUserDto,
   CommandMetadata,
   CommandUpdateDto,
@@ -60,6 +61,35 @@ export interface RedeemResult {
   user?: BotUserRecord;
 }
 
+export interface HostedBotRecord {
+  id: string;
+  botName: string;
+  prefix: string;
+  mode: BotMode;
+  ownerPhone: string;
+  manageTokenHash: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HostedBotCreateInput {
+  id?: string;
+  botName: string;
+  prefix: string;
+  mode: BotMode;
+  ownerPhone: string;
+  manageTokenHash: string;
+}
+
+export interface HostedBotUpdateInput {
+  botName?: string;
+  prefix?: string;
+  mode?: BotMode;
+  ownerPhone?: string;
+  messageCountDelta?: number;
+}
+
 export interface BotStore {
   readonly mode: 'postgres' | 'memory';
 
@@ -106,7 +136,13 @@ export interface BotStore {
   ): Promise<{ allowed: boolean; remainingSeconds: number }>;
 
   appendLog(entry: Omit<MessageLogDto, 'id' | 'createdAt'>): Promise<MessageLogDto>;
-  listLogs(limit?: number): Promise<MessageLogDto[]>;
+  listLogs(limit?: number, botId?: string | null): Promise<MessageLogDto[]>;
+
+  listHostedBots(): Promise<HostedBotRecord[]>;
+  getHostedBot(id: string): Promise<HostedBotRecord | null>;
+  createHostedBot(input: HostedBotCreateInput): Promise<HostedBotRecord>;
+  updateHostedBot(id: string, patch: HostedBotUpdateInput): Promise<HostedBotRecord | null>;
+  deleteHostedBot(id: string): Promise<boolean>;
 
   getActiveGame(phone: string): Promise<ActiveGameState | null>;
   setActiveGame(session: ActiveGameState): Promise<void>;
