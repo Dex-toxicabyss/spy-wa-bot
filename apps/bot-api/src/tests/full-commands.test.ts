@@ -10,6 +10,7 @@ import { BaileysAutomationService } from '../services/baileys-automation-service
 import { DuelService } from '../services/duel-service.js';
 import { GameEngine } from '../services/game-engine.js';
 import { MemoryBotStore } from '../store/memory-store.js';
+import { detectVirtexPayload } from '../utils/virtex-detector.js';
 import { createDispatchQueue } from '../workers/media-worker.js';
 
 function createMockSocket() {
@@ -272,5 +273,134 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     await play('!werewolf start');
     expect(sim.outbound.at(-1)?.text).toContain('Werewolf Tiba');
+  });
+
+  it('detects all Virtex attack vectors without false positives and enforces !antivirtex in Baileys groups', async () => {
+    // 1. Safe normal Indonesian chat with accents/emojis -> must NOT trigger
+    expect(
+      detectVirtexPayload(
+        { conversation: 'Halo guys! Apa kabar? 🎉🔥 Café hari ini seru banget yaa 😊' },
+        'Halo guys! Apa kabar? 🎉🔥 Café hari ini seru banget yaa 😊',
+        null,
+      ).detected,
+    ).toBe(false);
+
+    // 2. Text > 3500 chars
+    expect(detectVirtexPayload(null, 'A'.repeat(3501), null)).toMatchObject({
+      detected: true,
+    });
+
+    // 3. UTF-8 byte bomb > 12KB even if under 3500 chars (3200 x 4-byte emoji = 12800 bytes)
+    expect(detectVirtexPayload(null, '🔥'.repeat(3200), null)).toMatchObject({
+      detected: true,
+    });
+
+    // 4. Invisible / Zero-Width / BiDi flood (>= 45)
+    expect(detectVirtexPayload(null, `\u200B\u202E`.repeat(25), null)).toMatchObject({
+      detected: true,
+    });
+
+    // 5. Zalgo / Combining marks (>= 6 consecutive or >= 80 total)
+    expect(detectVirtexPayload(null, `h${'\u0301\u0302\u0303'.repeat(3)}alo`, null)).toMatchObject({
+      detected: true,
+    });
+
+    // 6. Blank newline flood (>= 120 lines)
+    expect(detectVirtexPayload(null, '\n'.repeat(125), null)).toMatchObject({
+      detected: true,
+    });
+
+    // 7. Massive mentions (>= 50)
+    const manyMentions = Array.from({ length: 50 }, (_, i) => `628111000${i}@s.whatsapp.net`);
+    expect(
+      detectVirtexPayload(null, 'cek', { mentionedJid: manyMentions }),
+    ).toMatchObject({ detected: true });
+
+    // 8. Non-text structural bombs: vCard array, oversized doc filename, oversized poll, oversized interactive
+    const contacts = Array.from({ length: 12 }, (_, i) => ({ vcard: `BEGIN:VCARD\nN:${i}` }));
+    expect(detectVirtexPayload({ contactsArrayMessage: { contacts } }, '', null)).toMatchObject({
+      detected: true,
+    });
+    expect(
+      detectVirtexPayload({ contactMessage: { vcard: 'X'.repeat(4001) } }, '', null),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload({ documentMessage: { fileName: `${'x'.repeat(265)}.pdf` } }, '', null),
+    ).toMatchObject({ detected: true });
+    const pollOptions = Array.from({ length: 16 }, (_, i) => ({ optionName: `Opt ${i}` }));
+    expect(
+      detectVirtexPayload(
+        { pollCreationMessage: { name: 'Vote', options: pollOptions } },
+        '',
+        null,
+      ),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        { listMessage: { title: 'Big', description: 'D'.repeat(26000) } },
+        '',
+        null,
+      ),
+    ).toMatchObject({ detected: true });
+
+    // 9. End-to-end BaileysAdapter enforcement when !antivirtex on
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const baileysAdapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: async () => {},
+    });
+    Object.assign(baileysAdapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const owner = '6281234567890';
+    const gid = '120363000111@g.us';
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antivirtex on',
+      adapterOverride: baileysAdapter,
+      baileysSocket: socket,
+    });
+
+    const internalAdapter = baileysAdapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+    };
+
+    // Member sends invisible BiDi flood in group -> deleted + warned
+    await internalAdapter.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'virtex_msg_1',
+          fromMe: false,
+          participant: '6285711223344@s.whatsapp.net',
+        },
+        pushName: 'Attacker',
+        message: { conversation: `\u200B\u202E`.repeat(30) },
+      },
+      'notify',
+    );
+
+    const deletedCall = sendMessage.mock.calls.some(
+      (c) => c[0] === gid && Boolean((c[1] as { delete?: unknown })?.delete),
+    );
+    const warnedCall = sendMessage.mock.calls.some(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('Pesan Virtex terdeteksi'),
+    );
+    expect(deletedCall).toBe(true);
+    expect(warnedCall).toBe(true);
   });
 });

@@ -20,6 +20,7 @@ import type {
   BaileysAutomationService,
   CachedWaMessage,
 } from '../services/baileys-automation-service.js';
+import { detectVirtexPayload } from '../utils/virtex-detector.js';
 import type { AdapterSendResult, MediaUploadResult, MessagingAdapter } from './types.js';
 
 export interface BaileysInboundEvent {
@@ -84,7 +85,14 @@ function getContextInfo(m?: proto.IMessage | null) {
     m.videoMessage?.contextInfo ??
     m.stickerMessage?.contextInfo ??
     m.audioMessage?.contextInfo ??
-    m.documentMessage?.contextInfo
+    m.documentMessage?.contextInfo ??
+    m.contactsArrayMessage?.contextInfo ??
+    m.contactMessage?.contextInfo ??
+    m.pollCreationMessage?.contextInfo ??
+    m.pollCreationMessageV2?.contextInfo ??
+    m.pollCreationMessageV3?.contextInfo ??
+    m.buttonsMessage?.contextInfo ??
+    m.listMessage?.contextInfo
   );
 }
 
@@ -784,9 +792,12 @@ export class BaileysAdapter implements MessagingAdapter {
         if (!senderIsAdmin) {
           let violation: string | null = null;
           const lower = textBody.toLowerCase();
+          const virtexHit = grp.antivirtex
+            ? detectVirtexPayload(unwrapped, textBody, ctxInfo)
+            : null;
 
-          if (grp.antivirtex && textBody.length > 3500) {
-            violation = 'Pesan Virtex terlalu panjang';
+          if (virtexHit?.detected) {
+            violation = `Pesan Virtex terdeteksi (${virtexHit.reason})`;
           } else if (grp.antilinkchannel && /whatsapp\.com\/channel\//i.test(textBody)) {
             violation = 'Link Saluran WhatsApp dilarang (Anti-Link Channel)';
           } else if (grp.antiwame && /(wa\.me\/|api\.whatsapp\.com\/send)/i.test(textBody)) {
