@@ -618,6 +618,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const internal = adapter as unknown as {
       handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRawMessageNode: (sock: WASocket, node: unknown) => Promise<void>;
     };
 
     await internal.handleUpsertMessage(
@@ -678,6 +679,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const internal = adapter as unknown as {
       handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRawMessageNode: (sock: WASocket, node: unknown) => Promise<void>;
     };
 
     // 1. Owner sends a message in Group then deletes it (fromMe: true)
@@ -1234,6 +1236,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const internal = adapter as unknown as {
       handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRawMessageNode: (sock: WASocket, node: unknown) => Promise<void>;
     };
 
     // 1. Member sends viewOnceMessageV2 image inside ephemeralMessage
@@ -1349,14 +1352,43 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
         c[1].text.includes('view_once_unavailable_fanout'),
     );
     expect(ownerDmNotices).toHaveLength(1);
-    expect(
-      sendMessage.mock.calls.some(
-        (c) =>
-          c[0] === gid &&
-          typeof c[1]?.text === 'string' &&
-          c[1].text.includes('view_once_unavailable_fanout'),
-      ),
-    ).toBe(false);
+
+    const groupNotices = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('view_once_unavailable_fanout'),
+    );
+    expect(groupNotices).toHaveLength(1);
+
+    // 4b. Raw CB:message <unavailable type="view_once_unavailable_fanout"> dropped by Baileys before messages.upsert still triggers group + DM diagnostic once
+    await internal.handleRawMessageNode(socket, {
+      tag: 'message',
+      attrs: {
+        from: gid,
+        id: 'vo_raw_fanout_1',
+        participant: '9988776655@lid',
+        participant_pn: '6285711223344@s.whatsapp.net',
+      },
+      content: [{ tag: 'unavailable', attrs: { type: 'view_once_unavailable_fanout' } }],
+    });
+    await internal.handleRawMessageNode(socket, {
+      tag: 'message',
+      attrs: {
+        from: gid,
+        id: 'vo_raw_fanout_1',
+        participant: '9988776655@lid',
+        participant_pn: '6285711223344@s.whatsapp.net',
+      },
+      content: [{ tag: 'unavailable', attrs: { type: 'view_once_unavailable_fanout' } }],
+    });
+    const fanoutGroupAlerts = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('Phone-Only / view_once_unavailable_fanout'),
+    );
+    expect(fanoutGroupAlerts).toHaveLength(2); // 1 from #4 + 1 deduped from #4b
 
     // 5. Payload present but CDN media download returns null -> private diagnostic DM to Owner
     const adapterNoMedia = new BaileysAdapter({

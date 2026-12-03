@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { BaileysStatusDto } from '@spy/shared';
 import makeWASocket, {
+  type BinaryNode,
   Browsers,
   DisconnectReason,
   type WASocket,
@@ -118,6 +119,7 @@ export class BaileysAdapter implements MessagingAdapter {
   private connectedUser: BaileysStatusDto['connectedUser'] = null;
   private lastError: string | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private wsMessageListener: ((node: BinaryNode) => void) | null = null;
   private intentionallyClosed = false;
 
   constructor(options: BaileysAdapterOptions) {
@@ -174,6 +176,11 @@ export class BaileysAdapter implements MessagingAdapter {
     this.automation?.unregisterSender(this.namespace);
     if (!sock) return;
     try {
+      if (this.wsMessageListener) {
+        (sock as unknown as { ws?: { off?: (ev: string, fn: (n: BinaryNode) => void) => void } })
+          .ws?.off?.('CB:message', this.wsMessageListener);
+        this.wsMessageListener = null;
+      }
       sock.ev.removeAllListeners('connection.update');
       sock.ev.removeAllListeners('creds.update');
       sock.ev.removeAllListeners('messages.upsert');
@@ -242,6 +249,14 @@ export class BaileysAdapter implements MessagingAdapter {
 
       this.sock = sock;
       sock.ev.on('creds.update', saveCreds);
+
+      const wsListener = (node: BinaryNode) => {
+        if (this.connectionGeneration !== generation) return;
+        void this.handleRawMessageNode(sock, node).catch(() => {});
+      };
+      this.wsMessageListener = wsListener;
+      (sock as unknown as { ws?: { on?: (ev: string, fn: (n: BinaryNode) => void) => void } })
+        .ws?.on?.('CB:message', wsListener);
 
       sock.ev.on('connection.update', async (update) => {
         if (this.connectionGeneration !== generation) return;
@@ -881,15 +896,18 @@ export class BaileysAdapter implements MessagingAdapter {
           );
         }
         if (remoteJid.endsWith('@g.us')) {
-          const unavailableSender = this.extractPhone(
-            msg.key.participant ??
-              (msg.key.fromMe ? (this.getSelfRecoveryJid(sock) ?? remoteJid) : remoteJid),
-          );
+          const fallbackParticipant = msg.key.fromMe
+            ? (this.getSelfRecoveryJid(sock) ?? remoteJid)
+            : remoteJid;
+          const rawSenderJid =
+            msg.key.participantAlt ?? msg.key.participant ?? fallbackParticipant;
+          const unavailableSender = this.extractPhone(rawSenderJid);
           await this.notifyViewOnceFailure(
             sock,
             remoteJid,
             unavailableSender,
             'Server WhatsApp menahan payload View-Once dari perangkat tertaut (<unavailable type="view_once"> / view_once_unavailable_fanout).',
+            rawSenderJid.includes('@') ? rawSenderJid : undefined,
           );
         }
       }
@@ -1078,6 +1096,7 @@ export class BaileysAdapter implements MessagingAdapter {
               remoteJid,
               senderPhone,
               'Payload View-Once diterima tetapi unduhan/dekripsi media dari CDN WhatsApp gagal (mediaKey kedaluwarsa atau media kosong).',
+              participantJid,
             );
           }
         } else if (this.recordBoundedId(this.processedViewOnceIds, msg.key.id)) {
@@ -1464,28 +1483,103 @@ export class BaileysAdapter implements MessagingAdapter {
     return true;
   }
 
+  private async handleRawMessageNode(sock: WASocket, node: BinaryNode): Promise<void> {
+    if (!this.automation || !node || !Array.isArray(node.content)) return;
+    const chatId = node.attrs?.from;
+    if (!chatId || !chatId.endsWith('@g.us')) return;
+
+    const children = node.content.filter(
+      (c): c is BinaryNode => Boolean(c && typeof c === 'object' && 'tag' in c),
+    );
+    const unavailableNode = children.find(
+      (c) =>
+        c.tag === 'unavailable' &&
+        (c.attrs?.type === 'view_once' || c.attrs?.type === 'view_once_unavailable_fanout'),
+    );
+    const hasEncryptedPayload = children.some((c) => c.tag === 'enc' || c.tag === 'plaintext');
+    if (!unavailableNode || hasEncryptedPayload) return;
+
+    const msgId = node.attrs?.id;
+    if (!this.recordBoundedId(this.failedViewOnceIds, msgId)) return;
+
+    const unavailableType = unavailableNode.attrs?.type ?? 'view_once';
+    const rawSenderJid =
+      node.attrs?.participant_pn ??
+      node.attrs?.sender_pn ??
+      node.attrs?.participant ??
+      this.getSelfRecoveryJid(sock) ??
+      chatId;
+    const senderPhone = this.extractPhone(rawSenderJid);
+
+    if (process.env.NODE_ENV !== 'test') {
+      console.info(
+        `[SPY:AntiViewOnce] Raw CB:message unavailable (${unavailableType}): chat=${chatId} sender=${senderPhone} id=${msgId ?? 'unknown'}`,
+      );
+    }
+
+    await this.notifyViewOnceFailure(
+      sock,
+      chatId,
+      senderPhone,
+      `Server WhatsApp menahan media View-Once untuk perangkat tertaut (<unavailable type="${unavailableType}"> / Phone-Only Privacy).`,
+      rawSenderJid.includes('@') ? rawSenderJid : undefined,
+    );
+  }
+
   private async notifyViewOnceFailure(
     sock: WASocket,
     groupId: string,
     senderPhone: string,
     reason: string,
+    senderJid?: string,
   ): Promise<void> {
     if (!this.automation) return;
     const grp = await this.automation.getGroupState(this.namespace, groupId);
     if (!grp.antiviewonce) return;
 
-    const targetJid = this.getSelfRecoveryJid(sock);
-    if (!targetJid) return;
+    const dmTargets = new Set<string>();
+    const selfJid = this.getSelfRecoveryJid(sock);
+    if (selfJid) dmTargets.add(selfJid);
+    for (const ownerPhone of this.ownerNumbers?.() ?? []) {
+      const digits = ownerPhone.replace(/\D/g, '');
+      if (digits) dmTargets.add(this.toJid(digits));
+    }
 
     const meta = await sock.groupMetadata(groupId).catch(() => null);
     const groupLabel = meta?.subject ? `${meta.subject} (${groupId})` : groupId;
-    const sent = await sock.sendMessage(targetJid, {
-      text: [
-        `👁️ *[Anti View-Once]* Media View-Once terdeteksi di *${groupLabel}* (pengirim: +${senderPhone}), tetapi tidak dapat dibuka/dikirim ulang.`,
-        `📌 *Alasan:* ${reason}`,
-      ].join('\n'),
-    });
-    this.trackSentId(sent?.key.id);
+    const dmText = [
+      `👁️ *[Anti View-Once]* Media View-Once terdeteksi di *${groupLabel}* (pengirim: +${senderPhone}), tetapi tidak dapat dibuka/dikirim ulang.`,
+      `📌 *Alasan:* ${reason}`,
+    ].join('\n');
+
+    const groupMentionJid = senderJid && senderPhone !== this.extractPhone(groupId) ? [senderJid] : [];
+    const senderTag = groupMentionJid.length > 0 ? `@${senderPhone}` : 'anggota/perangkat lain';
+    const groupNotice = [
+      `👁️ *Anti View-Once (${senderTag})*`,
+      `⚠️ Media View-Once ini ditahan oleh server WhatsApp (*Phone-Only / view_once_unavailable_fanout*), sehingga gambar/video hanya dikirim ke HP utama dan tidak dapat diakses oleh bot / WhatsApp Web.`,
+    ].join('\n');
+
+    const deliveries: Array<Promise<void>> = [
+      sock
+        .sendMessage(groupId, {
+          text: groupNotice,
+          ...(groupMentionJid.length > 0 ? { mentions: groupMentionJid } : {}),
+        })
+        .then((sent) => {
+          this.trackSentId(sent?.key.id);
+        })
+        .catch(() => {}),
+      ...Array.from(dmTargets).map((targetJid) =>
+        sock
+          .sendMessage(targetJid, { text: dmText })
+          .then((sent) => {
+            this.trackSentId(sent?.key.id);
+          })
+          .catch(() => {}),
+      ),
+    ];
+
+    await Promise.all(deliveries);
   }
 
   async markAsRead(messageId: string, remoteJid?: string, participant?: string): Promise<void> {

@@ -3,7 +3,11 @@ import type { WAMessage } from '@whiskeysockets/baileys';
 import sharp from 'sharp';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import { renderMakerImagePng, renderTextStickerWebp } from '../../services/media-renderer.js';
-import { downloadWaMediaBuffer, unwrapWaMessageContent } from '../../utils/wa-media.js';
+import {
+  downloadWaMediaBuffer,
+  hasViewOnceWrapper,
+  unwrapWaMessageContent,
+} from '../../utils/wa-media.js';
 import { buildStoreZipBuffer } from '../../utils/zip-builder.js';
 import type { CommandExecutionContext } from '../context.js';
 
@@ -40,7 +44,7 @@ async function removeSolidCornerBackground(imgBuffer: Buffer): Promise<Buffer> {
 }
 
 function getQuotedWaMessage(ctx: CommandExecutionContext): WAMessage | null {
-  const m = ctx.rawMessage?.message;
+  const m = unwrapWaMessageContent(ctx.rawMessage?.message) ?? ctx.rawMessage?.message;
   const q =
     m?.extendedTextMessage?.contextInfo ??
     m?.imageMessage?.contextInfo ??
@@ -433,13 +437,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
         // fallback below
       }
     }
+    if (name === 'readviewonce' && quoted && hasViewOnceWrapper(quoted.message)) {
+      const msg =
+        '⚠️ Media View-Once ini ditahan oleh server WhatsApp (*Phone-Only / mediaKey kosong*) sehingga tidak bisa dibuka dari WhatsApp Web / Baileys.';
+      await adapter.sendText(chatId, msg);
+      return msg;
+    }
     if (ctx.mediaBase64) {
       const buf = cleanBase64Image(ctx.mediaBase64);
-      await adapter.sendImageBuffer(senderPhone, buf, 'image/png', `👁️ Output *!${name}*`);
+      await adapter.sendImageBuffer(chatId, buf, 'image/png', `👁️ Output *!${name}*`);
       return `${name} diproses`;
     }
     const msg = `Balas foto/video/PTV target dengan *${prefix}${name}*.`;
-    await adapter.sendText(senderPhone, msg);
+    await adapter.sendText(chatId, msg);
     return msg;
   }
 
