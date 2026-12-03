@@ -101,7 +101,7 @@ function CommandsPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight">301-Command Registry</h1>
+            <h1 className="text-2xl font-bold tracking-tight">Command Registry</h1>
             {!isAdmin ? (
               <Badge variant="outline" className="text-[11px]">
                 Read-Only Showcase
@@ -110,8 +110,8 @@ function CommandsPage() {
           </div>
           <p className="text-sm text-muted-foreground">
             {isAdmin
-              ? 'Manage all 15 categories, toggle availability optimistically, and inspect Cloud API v21.0 vs Baileys adapter rules.'
-              : 'Jelajahi 301 perintah across 15 kategori dan lihat preview live !menu.'}
+              ? 'Manage all 15 categories, toggle availability, set access tiers, and inspect Cloud API v21.0 vs Baileys rules.'
+              : `Jelajahi ${data?.total ?? 469} perintah lintas 15 kategori lengkap dengan badge tier & risiko ban.`}
           </p>
         </div>
 
@@ -126,8 +126,8 @@ function CommandsPage() {
             <DialogHeader>
               <DialogTitle>Live !menu Box Preview</DialogTitle>
               <DialogDescription>
-                Generated dynamically from {menuPreview.data?.activeCount ?? 301} active commands in
-                the registry.
+                Generated dynamically from {menuPreview.data?.activeCount ?? data?.total ?? 469}{' '}
+                active commands in the registry.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-3">
@@ -217,8 +217,10 @@ function CommandsPage() {
             </div>
           </div>
           <CardDescription className="pt-2 font-mono text-xs tabular-nums">
-            Showing {filtered.length} of {data?.total ?? 301} commands (
-            {data?.cloudApiSupported ?? 260} Cloud API • {data?.baileysOnly ?? 41} Baileys-only)
+            Showing {filtered.length} of {data?.total ?? 0} commands • Aktif:{' '}
+            {(data?.items ?? []).filter((c) => c.enabled).length} • Nonaktif:{' '}
+            {(data?.items ?? []).filter((c) => !c.enabled).length} ({data?.cloudApiSupported ?? 0}{' '}
+            Cloud API • {data?.baileysOnly ?? 0} Baileys-only)
           </CardDescription>
         </CardHeader>
 
@@ -249,7 +251,33 @@ function CommandsPage() {
                     onClick={() => setSelectedCmd(cmd)}
                   >
                     <TableCell className="font-mono text-xs font-semibold text-primary">
-                      !{cmd.name}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>!{cmd.name}</span>
+                        {cmd.minPlan === 'PRO' ? (
+                          <Badge className="border-amber-300 bg-amber-500/15 px-1.5 py-0 text-[10px] font-sans text-amber-900">
+                            Pro ke atas
+                          </Badge>
+                        ) : null}
+                        {cmd.minPlan === 'ULTIMATE' ? (
+                          <Badge className="border-violet-300 bg-violet-500/15 px-1.5 py-0 text-[10px] font-sans text-violet-900">
+                            Khusus Max
+                          </Badge>
+                        ) : null}
+                        {cmd.banRisk && cmd.banRisk !== 'none' ? (
+                          <Badge
+                            variant="outline"
+                            className={`px-1.5 py-0 text-[10px] font-sans ${
+                              cmd.banRisk === 'high'
+                                ? 'border-rose-300 text-rose-700'
+                                : cmd.banRisk === 'medium'
+                                  ? 'border-amber-300 text-amber-700'
+                                  : 'border-slate-300 text-slate-600'
+                            }`}
+                          >
+                            Rawan ban {cmd.banRisk}
+                          </Badge>
+                        ) : null}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className="font-mono text-[10px]">
@@ -319,7 +347,43 @@ function CommandsPage() {
                   <Badge variant="secondary" className="font-mono text-xs">
                     Limit: {selectedCmd.limitCost}
                   </Badge>
+                  <Badge variant="outline" className="font-mono text-xs">
+                    Access: {selectedCmd.accessLevel}
+                  </Badge>
+                  {selectedCmd.minPlan && selectedCmd.minPlan !== 'FREE' ? (
+                    <Badge className="border-amber-300 bg-amber-500/15 text-amber-900 text-xs">
+                      {selectedCmd.minPlan === 'ULTIMATE' ? 'Khusus Max (ULTIMATE)' : 'Pro ke atas'}
+                    </Badge>
+                  ) : null}
                 </div>
+
+                {isAdmin ? (
+                  <div className="space-y-1.5 rounded-lg border p-3">
+                    <label htmlFor="cmdAccessSelect" className="text-xs font-medium">
+                      Ubah Access Level
+                    </label>
+                    <Select
+                      value={selectedCmd.accessLevel}
+                      onValueChange={(val: CommandMetadata['accessLevel']) => {
+                        toggleMutation.mutate({
+                          name: selectedCmd.name,
+                          patch: { accessLevel: val },
+                        });
+                        setSelectedCmd({ ...selectedCmd, accessLevel: val });
+                      }}
+                    >
+                      <SelectTrigger id="cmdAccessSelect" className="h-8 font-mono text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="public">public (Semua User)</SelectItem>
+                        <SelectItem value="registered">registered (Sudah !register)</SelectItem>
+                        <SelectItem value="premium">premium (PRO / ULTIMATE)</SelectItem>
+                        <SelectItem value="owner">owner (Khusus Owner)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : null}
 
                 {selectedCmd.unavailableReason ? (
                   <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">

@@ -13,9 +13,13 @@ import { createRedisConnection } from './queue/redis.js';
 import { registerApiRoutes } from './routes/api.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
 import { AnonymousChatService } from './services/anonymous-chat.js';
+import { AutoFarmService } from './services/autofarm-service.js';
+import { DuelService } from './services/duel-service.js';
 import { GameEngine } from './services/game-engine.js';
 import { HostedBotManager } from './services/hosted-bot-manager.js';
 import { createBotStore } from './store/index.js';
+import { createDownloaderWorkerController } from './workers/downloader-worker.js';
+import { createMakerWorkerController } from './workers/maker-worker.js';
 import { createDispatchQueue } from './workers/media-worker.js';
 
 export interface BuiltBotApp {
@@ -34,6 +38,10 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
     logger: env.NODE_ENV === 'development',
     bodyLimit: 18 * 1024 * 1024,
   });
+
+  app.setReplySerializer((payload) =>
+    JSON.stringify(payload, (_key, value) => (typeof value === 'bigint' ? value.toString() : value)),
+  );
 
   await app.register(cors, {
     origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(',').map((s) => s.trim()),
@@ -84,6 +92,10 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
 
   const gameEngine = new GameEngine(store, redisState.client);
   const anonService = new AnonymousChatService(store, redisState.client);
+  const duelService = new DuelService(redisState.client);
+  const autoFarmService = new AutoFarmService(store, redisState.client);
+  const downloaderQueue = createDownloaderWorkerController(redisState.client);
+  const makerQueue = createMakerWorkerController(redisState.client);
 
   const queue = createDispatchQueue(
     redisState.client,
@@ -93,7 +105,12 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
     primaryAdapter,
   );
 
-  dispatcher = new CommandDispatcher(store, primaryAdapter, gameEngine, anonService, queue, env);
+  dispatcher = new CommandDispatcher(store, primaryAdapter, gameEngine, anonService, queue, env, {
+    duelService,
+    setAutoFarm: (phone, enabled) => autoFarmService.setEnabled(phone, enabled),
+    downloaderQueue,
+    makerQueue,
+  });
   const hostedBotManager = new HostedBotManager({ env, store, dispatcher });
   await hostedBotManager.initialize();
 
@@ -103,6 +120,8 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
     store,
     redisConnected: redisState.connected,
     queue,
+    downloaderQueue,
+    makerQueue,
     dispatcher,
     primaryAdapter,
     baileysAdapter,
@@ -134,6 +153,9 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
     if (baileysAdapter) {
       await baileysAdapter.disconnect();
     }
+    await autoFarmService.close();
+    await downloaderQueue.close();
+    await makerQueue.close();
     await queue.close();
     await store.close();
     if (redisState.client) {

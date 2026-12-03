@@ -15,6 +15,10 @@ import { BaileysAdapterPlaceholder } from '../adapters/baileys-stub.js';
 import { SimulatorAdapter } from '../adapters/simulator.js';
 import type { MessagingAdapter } from '../adapters/types.js';
 import type { AppEnv } from '../config/env.js';
+import type {
+  DownloaderQueueController,
+  MakerQueueController,
+} from '../commands/context.js';
 import type { CommandDispatcher } from '../core/dispatcher.js';
 import {
   extractBotToken,
@@ -31,6 +35,8 @@ export interface ApiRouteDeps {
   store: BotStore;
   redisConnected: boolean;
   queue: DispatchQueueController;
+  downloaderQueue?: DownloaderQueueController;
+  makerQueue?: MakerQueueController;
   dispatcher: CommandDispatcher;
   primaryAdapter: MessagingAdapter;
   baileysAdapter: BaileysAdapter | null;
@@ -176,9 +182,32 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     return {
       enabled: deps.env.MULTI_BOT_ENABLED,
       maxUserBots: deps.env.MAX_USER_BOTS,
+      freeMaxBotsPerUser: deps.env.FREE_MAX_BOTS_PER_USER,
+      premiumMaxBotsPerUser: deps.env.PREMIUM_MAX_BOTS_PER_USER,
       total: items.length,
       items,
     };
+  });
+
+  // Public read-only RPG Economy, Active Guilds & Queue telemetry (phones masked)
+  app.get('/api/rpg/overview', async () => {
+    const emptyCounter = {
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      mode: 'in-process' as const,
+    };
+    const [mediaQueue, downloadQueue, makerQueue] = await Promise.all([
+      deps.queue.getStats(),
+      deps.downloaderQueue ? deps.downloaderQueue.getStats() : Promise.resolve(emptyCounter),
+      deps.makerQueue ? deps.makerQueue.getStats() : Promise.resolve(emptyCounter),
+    ]);
+    return deps.store.getRpgOverview({
+      mediaQueue,
+      downloadQueue,
+      makerQueue,
+    });
   });
 
   app.post('/api/bots', async (request, reply) => {

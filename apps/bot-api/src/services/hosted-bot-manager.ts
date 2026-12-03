@@ -256,6 +256,37 @@ export class HostedBotManager {
       );
     }
 
+    let ownerUser = await this.store.getOrCreateUser(input.ownerPhone, input.botName);
+    if (
+      ownerUser.premium &&
+      ownerUser.premiumExpiredAt &&
+      new Date(ownerUser.premiumExpiredAt).getTime() <= Date.now()
+    ) {
+      ownerUser = (await this.store.updateUser(ownerUser.phone, {
+        premium: false,
+        vipTier: 'FREE',
+        premiumExpiredAt: null,
+      })) ?? { ...ownerUser, premium: false, vipTier: 'FREE', premiumExpiredAt: null };
+    }
+
+    const ownerBotsCount = existing.filter((b) => b.ownerPhone === input.ownerPhone).length;
+    const allowedPerUser = ownerUser.premium
+      ? this.env.PREMIUM_MAX_BOTS_PER_USER
+      : this.env.FREE_MAX_BOTS_PER_USER;
+
+    if (ownerBotsCount >= allowedPerUser) {
+      if (!ownerUser.premium) {
+        throw new HostedBotError(
+          403,
+          `Akun Reguler maksimal ${this.env.FREE_MAX_BOTS_PER_USER} bot per nomor WA. Upgrade ke Premium untuk membuat lebih dari ${this.env.FREE_MAX_BOTS_PER_USER} bot (hingga ${this.env.PREMIUM_MAX_BOTS_PER_USER} bot)!`,
+        );
+      }
+      throw new HostedBotError(
+        429,
+        `Batas maksimal ${this.env.PREMIUM_MAX_BOTS_PER_USER} bot untuk member Premium telah tercapai.`,
+      );
+    }
+
     const manageToken = crypto.randomBytes(24).toString('base64url');
     const created = await this.store.createHostedBot({
       botName: input.botName,

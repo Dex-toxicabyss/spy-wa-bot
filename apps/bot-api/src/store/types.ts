@@ -7,11 +7,17 @@ import type {
   BotUserDto,
   CommandMetadata,
   CommandUpdateDto,
+  ConfessTicketDto,
   DashboardOverviewDto,
+  GuildSummaryDto,
+  InventoryItemDto,
   MessageLogDto,
   QueueStatsDto,
   RedeemCodeDto,
+  RpgDashboardOverviewDto,
   UpdateBotUserDto,
+  UserPetDto,
+  VipTier,
 } from '@spy/shared';
 
 export interface BotUserRecord extends BotUserDto {
@@ -20,15 +26,24 @@ export interface BotUserRecord extends BotUserDto {
   stickerAuthor: string;
   lastDailyAt: string | null;
   lastWeeklyAt: string | null;
+  lastWorkAt: string | null;
   lastMonthlyAt: string | null;
 }
 
 export interface BotUserMutation extends UpdateBotUserDto {
   registered?: boolean;
   premiumExpiredAt?: string | null;
+  vipTier?: VipTier;
   level?: number;
   exp?: number;
+  expDelta?: number;
   bankBalance?: number;
+  energy?: number;
+  maxEnergy?: number;
+  lastEnergyAt?: string;
+  lastWorkAt?: string | null;
+  guildId?: string | null;
+  confessBlocked?: boolean;
   inventory?: Record<string, number>;
   stickerPack?: string;
   stickerAuthor?: string;
@@ -112,6 +127,80 @@ export interface BotStore {
     toPhone: string,
     amount: number,
   ): Promise<{ ok: boolean; reason?: string; from?: BotUserRecord; to?: BotUserRecord }>;
+  depositPoints(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }>;
+  withdrawPoints(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }>;
+  atomicPurchase(input: {
+    phone: string;
+    cost: number;
+    item?: { itemCode: string; quantity: number; rarity?: string };
+    limitDelta?: number;
+    premiumPatch?: { premium: boolean; vipTier: VipTier; premiumExpiredAt: string | null };
+  }): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }>;
+  atomicSellItem(
+    phone: string,
+    itemCode: string,
+    quantity: number,
+    earnPoints: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }>;
+  atomicSpendAndReward(input: {
+    phone: string;
+    cost: number;
+    rewardPoints: number;
+    expDelta: number;
+    item?: { itemCode: string; quantity: number; rarity?: string };
+  }): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }>;
+
+  getUserInventory(phone: string): Promise<InventoryItemDto[]>;
+  addInventoryItem(
+    phone: string,
+    itemCode: string,
+    quantity: number,
+    rarity?: string,
+  ): Promise<InventoryItemDto>;
+
+  getUserPet(phone: string): Promise<UserPetDto | null>;
+  upsertUserPet(input: {
+    userPhone: string;
+    petType: string;
+    name: string;
+    bonusType: string;
+    expDelta?: number;
+    level?: number;
+  }): Promise<UserPetDto>;
+
+  listGuilds(): Promise<GuildSummaryDto[]>;
+  getGuildById(id: string): Promise<GuildSummaryDto | null>;
+  createGuild(
+    leaderPhone: string,
+    name: string,
+    tag: string,
+  ): Promise<{ ok: boolean; reason?: string; guild?: GuildSummaryDto }>;
+  joinGuild(
+    phone: string,
+    tagOrName: string,
+  ): Promise<{ ok: boolean; reason?: string; guild?: GuildSummaryDto }>;
+  leaveGuild(phone: string): Promise<{ ok: boolean; reason?: string }>;
+  depositGuildTreasury(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; treasury?: number; guildTag?: string }>;
+
+  createConfessTicket(input: {
+    senderPhone: string;
+    targetPhone: string;
+    message: string;
+    mediaPath?: string | null;
+  }): Promise<ConfessTicketDto>;
+  findLatestConfessForTarget(targetPhone: string): Promise<ConfessTicketDto | null>;
+  listConfessTickets(limit?: number): Promise<ConfessTicketDto[]>;
+
+  getRpgOverview(queues: RpgDashboardOverviewDto['queues']): Promise<RpgDashboardOverviewDto>;
 
   createRedeemCode(input: {
     code: string;

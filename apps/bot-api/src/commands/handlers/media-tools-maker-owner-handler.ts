@@ -12,6 +12,7 @@ import { safeFetchJson } from '../../utils/http.js';
 import { evaluateMathExpression } from '../../services/safe-math.js';
 import { caesarCipher, makeReadMore } from '../../utils/text-transforms.js';
 import type { CommandExecutionContext } from '../context.js';
+import { handleMakerSuiteCommand } from '../maker/maker-handler.js';
 
 const STICKER_TO_VARIANT: Record<string, StickerVariant> = {
   sticker: 'sticker',
@@ -100,8 +101,8 @@ export async function handleMediaCommand(ctx: CommandExecutionContext): Promise<
     return `PDF (${pdf.byteLength} bytes) dikirim`;
   }
 
-  if (name === 'blur' || name === 'swhd') {
-    const png = await renderMakerImagePng(name, text || 'SPY Media Studio', senderName);
+  if (name === 'blur' || name === 'swhd' || name === 'hd') {
+    const png = await renderMakerImagePng(name, text || 'SPY Media Studio', senderName, ctx.mediaBase64);
     await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🎨 Render *!${name}* selesai.`);
     return `Render ${name} dikirim`;
   }
@@ -310,16 +311,7 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
 }
 
 export async function handleMakerCommand(ctx: CommandExecutionContext): Promise<string> {
-  const { command, rawArgs, adapter, senderPhone, senderName } = ctx;
-  if (command.name === 'ascii') {
-    const t = (rawArgs.trim() || 'SPY').toUpperCase();
-    const block = `\`\`\`\n╔══════════════╗\n║  ${t.padEnd(10, ' ').slice(0, 10)}  ║\n╚══════════════╝\n\`\`\``;
-    await adapter.sendText(senderPhone, block);
-    return 'ASCII art dikirim';
-  }
-  const png = await renderMakerImagePng(command.name, rawArgs.trim() || senderName, senderName);
-  await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🎨 Hasil *!${command.name}*`);
-  return `Maker PNG (${command.name}) dikirim`;
+  return handleMakerSuiteCommand(ctx);
 }
 
 export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Promise<string> {
@@ -397,20 +389,23 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
 
   if (name === 'addprem' || name === 'delprem') {
     if (!targetPhone) {
-      const msg = `Gunakan: *${prefix}${name} <nomor>*`;
+      const msg = `Gunakan: *${prefix}${name} <nomor> [hari] [PRO|ULTIMATE]*`;
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     await store.getOrCreateUser(targetPhone);
     const isAdd = name === 'addprem';
     const days = Math.max(1, amount || 30);
+    const tierArg = (args[2] || '').toUpperCase();
+    const vipTier = isAdd ? (tierArg === 'ULTIMATE' || tierArg === 'MAX' ? 'ULTIMATE' : 'PRO') : 'FREE';
     await store.updateUser(targetPhone, {
       premium: isAdd,
+      vipTier,
       premiumExpiredAt: isAdd ? new Date(Date.now() + days * 86_400_000).toISOString() : null,
     });
     const msg = isAdd
-      ? `⭐ Nomor *${targetPhone}* kini berstatus *PREMIUM* (${days} hari).`
-      : `ℹ️ Status Premium *${targetPhone}* dicabut.`;
+      ? `⭐ Nomor *${targetPhone}* kini berstatus *PREMIUM ${vipTier}* (${days} hari).`
+      : `ℹ️ Status Premium *${targetPhone}* dicabut (FREE).`;
     await adapter.sendText(senderPhone, msg);
     return msg;
   }

@@ -46,34 +46,93 @@ model CommandConfig {
 }
 
 model BotUser {
-  id               String    @id @default(cuid())
-  phone            String    @unique
-  pushName         String    @default("User")
-  registered       Boolean   @default(false)
-  premium          Boolean   @default(false)
+  id               String          @id @default(cuid())
+  phone            String          @unique
+  pushName         String          @default("User")
+  registered       Boolean         @default(false)
+  premium          Boolean         @default(false)
+  vipTier          String          @default("FREE")
   premiumExpiredAt DateTime?
-  banned           Boolean   @default(false)
+  banned           Boolean         @default(false)
   banReason        String?
-  hideLeaderboard  Boolean   @default(false)
-  gender           String    @default("any")
-  level            Int       @default(1)
-  exp              Int       @default(0)
-  points           Int       @default(500)
-  bankBalance      Int       @default(0)
-  limitRemaining   Int       @default(25)
-  inventory        Json      @default("{}")
-  stickerPack      String    @default("SPY WA Bot")
-  stickerAuthor    String    @default("SPY Official")
-  commandCount     Int       @default(0)
+  hideLeaderboard  Boolean         @default(false)
+  confessBlocked   Boolean         @default(false)
+  gender           String          @default("any")
+  level            Int             @default(1)
+  exp              Int             @default(0)
+  points           BigInt          @default(500)
+  bankBalance      BigInt          @default(0)
+  energy           Int             @default(100)
+  maxEnergy        Int             @default(100)
+  lastEnergyAt     DateTime        @default(now())
+  limitRemaining   Int             @default(25)
+  inventory        Json            @default("{}")
+  guildId          String?
+  guild            Guild?          @relation("GuildMembers", fields: [guildId], references: [id], onDelete: SetNull)
+  inventoryItems   InventoryItem[]
+  pet              UserPet?
+  stickerPack      String          @default("SPY WA Bot")
+  stickerAuthor    String          @default("SPY Official")
+  commandCount     Int             @default(0)
   lastDailyAt      DateTime?
   lastWeeklyAt     DateTime?
+  lastWorkAt       DateTime?
   lastMonthlyAt    DateTime?
-  lastActiveAt     DateTime  @default(now())
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  lastActiveAt     DateTime        @default(now())
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   @@index([points])
   @@index([level])
+  @@index([guildId])
+}
+
+model InventoryItem {
+  id        String   @id @default(cuid())
+  userPhone String
+  itemCode  String
+  quantity  Int      @default(0)
+  rarity    String   @default("COMMON")
+  updatedAt DateTime @updatedAt
+  user      BotUser  @relation(fields: [userPhone], references: [phone], onDelete: Cascade)
+
+  @@unique([userPhone, itemCode])
+  @@index([rarity])
+}
+
+model UserPet {
+  id        String  @id @default(cuid())
+  userPhone String  @unique
+  petType   String
+  name      String
+  level     Int     @default(1)
+  exp       Int     @default(0)
+  bonusType String
+  user      BotUser @relation(fields: [userPhone], references: [phone], onDelete: Cascade)
+}
+
+model Guild {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  tag         String    @unique
+  leaderPhone String
+  level       Int       @default(1)
+  treasury    BigInt    @default(0)
+  createdAt   DateTime  @default(now())
+  members     BotUser[] @relation("GuildMembers")
+}
+
+model ConfessTicket {
+  id          String   @id @default(cuid())
+  senderPhone String
+  targetPhone String
+  message     String
+  mediaPath   String?
+  status      String   @default("DELIVERED")
+  createdAt   DateTime @default(now())
+
+  @@index([targetPhone, createdAt])
+  @@index([senderPhone])
 }
 
 model RedeemCode {

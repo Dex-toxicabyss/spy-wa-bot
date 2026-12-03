@@ -10,13 +10,27 @@ import {
   type CommandCategory,
   type CommandMetadata,
   type CommandUpdateDto,
+  type ConfessTicketDto,
   type DashboardOverviewDto,
+  type GuildSummaryDto,
+  type InventoryItemDto,
   type LogExecutionStatus,
   type MessageLogDto,
   type QueueStatsDto,
   type RedeemCodeDto,
+  type RpgDashboardOverviewDto,
+  type UserPetDto,
+  type VipTier,
 } from '@spy/shared';
 import type { Redis } from 'ioredis';
+import { enrichCommandMetadata } from '../core/registry.js';
+import {
+  computeLevelFromExp,
+  inferItemRarity,
+  maskPhoneNumber,
+  resolveVipPatch,
+  safeBigIntToNumber,
+} from './helpers.js';
 import type {
   ActiveGameState,
   BotStore,
@@ -148,7 +162,7 @@ export class PrismaBotStore implements BotStore {
     requiresMedia: boolean;
     usageCount: number;
   }): CommandMetadata {
-    return {
+    return enrichCommandMetadata({
       name: row.name,
       aliases: row.aliases,
       category: row.category as CommandCategory,
@@ -165,7 +179,7 @@ export class PrismaBotStore implements BotStore {
       accessLevel: row.accessLevel as CommandAccessLevel,
       requiresMedia: row.requiresMedia,
       usageCount: row.usageCount,
-    };
+    });
   }
 
   async listCommands(): Promise<CommandMetadata[]> {
@@ -210,15 +224,22 @@ export class PrismaBotStore implements BotStore {
     pushName: string;
     registered: boolean;
     premium: boolean;
+    vipTier: string;
     premiumExpiredAt: Date | null;
     banned: boolean;
     banReason: string | null;
     hideLeaderboard: boolean;
+    confessBlocked: boolean;
     gender: string;
     level: number;
     exp: number;
-    points: number;
-    bankBalance: number;
+    points: bigint | number;
+    bankBalance: bigint | number;
+    energy: number;
+    maxEnergy: number;
+    lastEnergyAt: Date;
+    lastWorkAt: Date | null;
+    guildId: string | null;
     limitRemaining: number;
     inventory: Prisma.JsonValue;
     stickerPack: string;
@@ -234,21 +255,30 @@ export class PrismaBotStore implements BotStore {
       row.inventory && typeof row.inventory === 'object' && !Array.isArray(row.inventory)
         ? (row.inventory as Record<string, number>)
         : {};
+    const tier =
+      row.vipTier === 'PRO' || row.vipTier === 'ULTIMATE' ? (row.vipTier as VipTier) : 'FREE';
     return {
       id: row.id,
       phone: row.phone,
       pushName: row.pushName,
       registered: row.registered,
       premium: row.premium,
+      vipTier: tier,
       premiumExpiredAt: row.premiumExpiredAt?.toISOString() ?? null,
       banned: row.banned,
       banReason: row.banReason,
       hideLeaderboard: row.hideLeaderboard,
+      confessBlocked: row.confessBlocked,
       gender: (row.gender as 'male' | 'female' | 'any') ?? 'any',
       level: row.level,
       exp: row.exp,
-      points: row.points,
-      bankBalance: row.bankBalance,
+      points: safeBigIntToNumber(row.points),
+      bankBalance: safeBigIntToNumber(row.bankBalance),
+      energy: row.energy,
+      maxEnergy: row.maxEnergy,
+      lastEnergyAt: row.lastEnergyAt.toISOString(),
+      lastWorkAt: row.lastWorkAt?.toISOString() ?? null,
+      guildId: row.guildId,
       limitRemaining: row.limitRemaining,
       inventory: inv,
       stickerPack: row.stickerPack,
@@ -282,7 +312,7 @@ export class PrismaBotStore implements BotStore {
       create: {
         phone,
         pushName,
-        points: config.defaultDailyPoints,
+        points: BigInt(config.defaultDailyPoints),
         limitRemaining: config.defaultDailyLimit,
       },
     });
@@ -293,22 +323,34 @@ export class PrismaBotStore implements BotStore {
     const existing = await this.prisma.botUser.findUnique({ where: { phone } });
     if (!existing) return null;
 
+    const currentPoints = safeBigIntToNumber(existing.points);
     const nextPoints =
       patch.points !== undefined
         ? Math.max(0, patch.points)
         : patch.pointsDelta !== undefined
-          ? Math.max(0, existing.points + patch.pointsDelta)
-          : existing.points;
+          ? Math.max(0, currentPoints + patch.pointsDelta)
+          : currentPoints;
 
-    const nextExp = patch.exp ?? existing.exp;
-    const computedLevel = patch.level ?? Math.max(1, Math.floor(Math.sqrt(nextExp / 100)) + 1);
+    const nextExp =
+      patch.exp !== undefined
+        ? Math.max(0, patch.exp)
+        : patch.expDelta !== undefined
+          ? Math.max(0, existing.exp + patch.expDelta)
+          : existing.exp;
+    const computedLevel = patch.level ?? computeLevelFromExp(nextExp);
+    const currentTier: VipTier =
+      existing.vipTier === 'PRO' || existing.vipTier === 'ULTIMATE'
+        ? (existing.vipTier as VipTier)
+        : 'FREE';
+    const resolvedVip = resolveVipPatch(patch, existing.premium, currentTier);
 
     const row = await this.prisma.botUser.update({
       where: { phone },
       data: {
         pushName: patch.pushName ?? existing.pushName,
         registered: patch.registered ?? existing.registered,
-        premium: patch.premium ?? existing.premium,
+        premium: resolvedVip.premium,
+        vipTier: resolvedVip.vipTier,
         premiumExpiredAt:
           patch.premiumExpiredAt !== undefined
             ? patch.premiumExpiredAt
@@ -318,10 +360,26 @@ export class PrismaBotStore implements BotStore {
         banned: patch.banned ?? existing.banned,
         banReason: patch.banReason !== undefined ? patch.banReason : existing.banReason,
         hideLeaderboard: patch.hideLeaderboard ?? existing.hideLeaderboard,
+        confessBlocked: patch.confessBlocked ?? existing.confessBlocked,
         gender: patch.gender ?? existing.gender,
-        points: nextPoints,
+        points: BigInt(nextPoints),
         bankBalance:
-          patch.bankBalance !== undefined ? Math.max(0, patch.bankBalance) : existing.bankBalance,
+          patch.bankBalance !== undefined
+            ? BigInt(Math.max(0, patch.bankBalance))
+            : existing.bankBalance,
+        energy:
+          patch.energy !== undefined
+            ? Math.max(0, Math.min(patch.maxEnergy ?? existing.maxEnergy, patch.energy))
+            : existing.energy,
+        maxEnergy: patch.maxEnergy ?? existing.maxEnergy,
+        lastEnergyAt: patch.lastEnergyAt ? new Date(patch.lastEnergyAt) : existing.lastEnergyAt,
+        lastWorkAt:
+          patch.lastWorkAt !== undefined
+            ? patch.lastWorkAt
+              ? new Date(patch.lastWorkAt)
+              : null
+            : existing.lastWorkAt,
+        guildId: patch.guildId !== undefined ? patch.guildId : existing.guildId,
         limitRemaining:
           patch.limitRemaining !== undefined
             ? Math.max(0, patch.limitRemaining)
@@ -371,22 +429,554 @@ export class PrismaBotStore implements BotStore {
     if (amount <= 0) return { ok: false, reason: 'Jumlah transfer harus lebih dari 0.' };
     if (fromPhone === toPhone) return { ok: false, reason: 'Tidak bisa transfer ke diri sendiri.' };
 
+    const amt = BigInt(amount);
     return this.prisma.$transaction(async (tx) => {
-      const sender = await tx.botUser.findUnique({ where: { phone: fromPhone } });
-      if (!sender) return { ok: false, reason: 'Pengirim tidak ditemukan.' };
-      if (sender.points < amount) return { ok: false, reason: 'Saldo points tidak mencukupi.' };
-
-      const fromRow = await tx.botUser.update({
-        where: { phone: fromPhone },
-        data: { points: { decrement: amount } },
+      const debited = await tx.botUser.updateMany({
+        where: { phone: fromPhone, points: { gte: amt } },
+        data: { points: { decrement: amt } },
       });
+      if (debited.count === 0) {
+        const exists = await tx.botUser.findUnique({ where: { phone: fromPhone } });
+        return {
+          ok: false,
+          reason: exists ? 'Saldo points tidak mencukupi.' : 'Pengirim tidak ditemukan.',
+        };
+      }
+      const fromRow = await tx.botUser.findUniqueOrThrow({ where: { phone: fromPhone } });
       const toRow = await tx.botUser.upsert({
         where: { phone: toPhone },
-        update: { points: { increment: amount } },
-        create: { phone: toPhone, pushName: toPhone, points: 500 + amount },
+        update: { points: { increment: amt } },
+        create: { phone: toPhone, pushName: toPhone, points: BigInt(500) + amt },
       });
       return { ok: true, from: this.mapUser(fromRow), to: this.mapUser(toRow) };
     });
+  }
+
+  async depositPoints(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    if (amount <= 0) return { ok: false, reason: 'Jumlah deposit harus lebih dari 0.' };
+    const amt = BigInt(amount);
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.botUser.updateMany({
+        where: { phone, points: { gte: amt } },
+        data: { points: { decrement: amt }, bankBalance: { increment: amt } },
+      });
+      if (updated.count === 0) {
+        const exists = await tx.botUser.findUnique({ where: { phone } });
+        return {
+          ok: false,
+          reason: exists ? 'Saldo dompet tidak mencukupi.' : 'Pengguna tidak ditemukan.',
+        };
+      }
+      const row = await tx.botUser.findUniqueOrThrow({ where: { phone } });
+      return { ok: true, user: this.mapUser(row) };
+    });
+  }
+
+  async withdrawPoints(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    if (amount <= 0) return { ok: false, reason: 'Jumlah penarikan harus lebih dari 0.' };
+    const amt = BigInt(amount);
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.botUser.updateMany({
+        where: { phone, bankBalance: { gte: amt } },
+        data: { bankBalance: { decrement: amt }, points: { increment: amt } },
+      });
+      if (updated.count === 0) {
+        const exists = await tx.botUser.findUnique({ where: { phone } });
+        return {
+          ok: false,
+          reason: exists ? 'Saldo Bank ATM tidak mencukupi.' : 'Pengguna tidak ditemukan.',
+        };
+      }
+      const row = await tx.botUser.findUniqueOrThrow({ where: { phone } });
+      return { ok: true, user: this.mapUser(row) };
+    });
+  }
+
+  async atomicPurchase(input: {
+    phone: string;
+    cost: number;
+    item?: { itemCode: string; quantity: number; rarity?: string };
+    limitDelta?: number;
+    premiumPatch?: { premium: boolean; vipTier: VipTier; premiumExpiredAt: string | null };
+  }): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    const costBig = BigInt(Math.max(0, input.cost));
+    return this.prisma.$transaction(async (tx) => {
+      const debited = await tx.botUser.updateMany({
+        where: { phone: input.phone, points: { gte: costBig } },
+        data: {
+          points: { decrement: costBig },
+          ...(input.limitDelta ? { limitRemaining: { increment: input.limitDelta } } : {}),
+        },
+      });
+      if (debited.count === 0) {
+        return { ok: false, reason: 'Points tidak cukup untuk transaksi ini.' };
+      }
+
+      const current = await tx.botUser.findUniqueOrThrow({ where: { phone: input.phone } });
+      const nextInv =
+        current.inventory && typeof current.inventory === 'object' && !Array.isArray(current.inventory)
+          ? { ...(current.inventory as Record<string, number>) }
+          : {};
+
+      if (input.item) {
+        nextInv[input.item.itemCode] = (nextInv[input.item.itemCode] ?? 0) + input.item.quantity;
+        await tx.inventoryItem.upsert({
+          where: { userPhone_itemCode: { userPhone: input.phone, itemCode: input.item.itemCode } },
+          update: {
+            quantity: { increment: input.item.quantity },
+            rarity: input.item.rarity ?? inferItemRarity(input.item.itemCode),
+          },
+          create: {
+            userPhone: input.phone,
+            itemCode: input.item.itemCode,
+            quantity: input.item.quantity,
+            rarity: input.item.rarity ?? inferItemRarity(input.item.itemCode),
+          },
+        });
+      }
+
+      const row = await tx.botUser.update({
+        where: { phone: input.phone },
+        data: {
+          ...(input.item ? { inventory: nextInv as Prisma.InputJsonValue } : {}),
+          ...(input.premiumPatch
+            ? {
+                premium: input.premiumPatch.premium,
+                vipTier: input.premiumPatch.vipTier,
+                premiumExpiredAt: input.premiumPatch.premiumExpiredAt
+                  ? new Date(input.premiumPatch.premiumExpiredAt)
+                  : null,
+              }
+            : {}),
+        },
+      });
+      return { ok: true, user: this.mapUser(row) };
+    });
+  }
+
+  async atomicSellItem(
+    phone: string,
+    itemCode: string,
+    quantity: number,
+    earnPoints: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.botUser.findUnique({ where: { phone } });
+      if (!current) return { ok: false, reason: 'Pengguna tidak ditemukan.' };
+      const inv =
+        current.inventory && typeof current.inventory === 'object' && !Array.isArray(current.inventory)
+          ? { ...(current.inventory as Record<string, number>) }
+          : {};
+      const owned = inv[itemCode] ?? 0;
+      if (owned < quantity) {
+        return { ok: false, reason: `Jumlah ${itemCode} tidak mencukupi.` };
+      }
+      const remaining = owned - quantity;
+      if (remaining <= 0) delete inv[itemCode];
+      else inv[itemCode] = remaining;
+
+      await tx.inventoryItem.upsert({
+        where: { userPhone_itemCode: { userPhone: phone, itemCode } },
+        update: { quantity: Math.max(0, remaining) },
+        create: {
+          userPhone: phone,
+          itemCode,
+          quantity: Math.max(0, remaining),
+          rarity: inferItemRarity(itemCode),
+        },
+      });
+
+      const updated = await tx.botUser.update({
+        where: { phone },
+        data: {
+          points: { increment: BigInt(earnPoints) },
+          inventory: inv as Prisma.InputJsonValue,
+        },
+      });
+      return { ok: true, user: this.mapUser(updated) };
+    });
+  }
+
+  async atomicSpendAndReward(input: {
+    phone: string;
+    cost: number;
+    rewardPoints: number;
+    expDelta: number;
+    item?: { itemCode: string; quantity: number; rarity?: string };
+  }): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    const costBig = BigInt(Math.max(0, input.cost));
+    return this.prisma.$transaction(async (tx) => {
+      if (input.cost > 0) {
+        const debited = await tx.botUser.updateMany({
+          where: { phone: input.phone, points: { gte: costBig } },
+          data: { points: { decrement: costBig } },
+        });
+        if (debited.count === 0) {
+          return { ok: false, reason: 'Saldo points tidak mencukupi.' };
+        }
+      }
+
+      const current = await tx.botUser.findUniqueOrThrow({ where: { phone: input.phone } });
+      const nextExp = current.exp + input.expDelta;
+      const nextInv =
+        current.inventory && typeof current.inventory === 'object' && !Array.isArray(current.inventory)
+          ? { ...(current.inventory as Record<string, number>) }
+          : {};
+
+      if (input.item && input.item.quantity > 0) {
+        nextInv[input.item.itemCode] = (nextInv[input.item.itemCode] ?? 0) + input.item.quantity;
+        await tx.inventoryItem.upsert({
+          where: { userPhone_itemCode: { userPhone: input.phone, itemCode: input.item.itemCode } },
+          update: {
+            quantity: { increment: input.item.quantity },
+            rarity: input.item.rarity ?? inferItemRarity(input.item.itemCode),
+          },
+          create: {
+            userPhone: input.phone,
+            itemCode: input.item.itemCode,
+            quantity: input.item.quantity,
+            rarity: input.item.rarity ?? inferItemRarity(input.item.itemCode),
+          },
+        });
+      }
+
+      const updated = await tx.botUser.update({
+        where: { phone: input.phone },
+        data: {
+          points: { increment: BigInt(Math.max(0, input.rewardPoints)) },
+          exp: nextExp,
+          level: computeLevelFromExp(nextExp),
+          ...(input.item ? { inventory: nextInv as Prisma.InputJsonValue } : {}),
+        },
+      });
+      return { ok: true, user: this.mapUser(updated) };
+    });
+  }
+
+  async getUserInventory(phone: string): Promise<InventoryItemDto[]> {
+    const rows = await this.prisma.inventoryItem.findMany({
+      where: { userPhone: phone, quantity: { gt: 0 } },
+      orderBy: { quantity: 'desc' },
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      userPhone: r.userPhone,
+      itemCode: r.itemCode,
+      quantity: r.quantity,
+      rarity: r.rarity,
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+  }
+
+  async addInventoryItem(
+    phone: string,
+    itemCode: string,
+    quantity: number,
+    rarity?: string,
+  ): Promise<InventoryItemDto> {
+    const finalRarity = rarity ?? inferItemRarity(itemCode);
+    const row = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.botUser.findUniqueOrThrow({ where: { phone } });
+      const inv =
+        user.inventory && typeof user.inventory === 'object' && !Array.isArray(user.inventory)
+          ? { ...(user.inventory as Record<string, number>) }
+          : {};
+      const nextQty = Math.max(0, (inv[itemCode] ?? 0) + quantity);
+      if (nextQty <= 0) delete inv[itemCode];
+      else inv[itemCode] = nextQty;
+      await tx.botUser.update({
+        where: { phone },
+        data: { inventory: inv as Prisma.InputJsonValue },
+      });
+      return tx.inventoryItem.upsert({
+        where: { userPhone_itemCode: { userPhone: phone, itemCode } },
+        update: { quantity: nextQty, rarity: finalRarity },
+        create: { userPhone: phone, itemCode, quantity: nextQty, rarity: finalRarity },
+      });
+    });
+    return {
+      id: row.id,
+      userPhone: row.userPhone,
+      itemCode: row.itemCode,
+      quantity: row.quantity,
+      rarity: row.rarity,
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  async getUserPet(phone: string): Promise<UserPetDto | null> {
+    const row = await this.prisma.userPet.findUnique({ where: { userPhone: phone } });
+    return row ? { ...row } : null;
+  }
+
+  async upsertUserPet(input: {
+    userPhone: string;
+    petType: string;
+    name: string;
+    bonusType: string;
+    expDelta?: number;
+    level?: number;
+  }): Promise<UserPetDto> {
+    const existing = await this.prisma.userPet.findUnique({ where: { userPhone: input.userPhone } });
+    const nextExp = (existing?.exp ?? 0) + (input.expDelta ?? 0);
+    const nextLevel = input.level ?? Math.max(1, Math.floor(nextExp / 100) + 1);
+    const row = await this.prisma.userPet.upsert({
+      where: { userPhone: input.userPhone },
+      update: {
+        petType: input.petType,
+        name: input.name,
+        bonusType: input.bonusType,
+        exp: nextExp,
+        level: nextLevel,
+      },
+      create: {
+        userPhone: input.userPhone,
+        petType: input.petType,
+        name: input.name,
+        bonusType: input.bonusType,
+        exp: nextExp,
+        level: nextLevel,
+      },
+    });
+    return { ...row };
+  }
+
+  async listGuilds(): Promise<GuildSummaryDto[]> {
+    const rows = await this.prisma.guild.findMany({
+      include: { _count: { select: { members: true } } },
+      orderBy: [{ level: 'desc' }, { treasury: 'desc' }],
+    });
+    return rows.map((g) => ({
+      id: g.id,
+      name: g.name,
+      tag: g.tag,
+      leaderPhoneMasked: maskPhoneNumber(g.leaderPhone),
+      level: g.level,
+      treasury: safeBigIntToNumber(g.treasury),
+      memberCount: g._count.members,
+      createdAt: g.createdAt.toISOString(),
+    }));
+  }
+
+  async getGuildById(id: string): Promise<GuildSummaryDto | null> {
+    const g = await this.prisma.guild.findUnique({
+      where: { id },
+      include: { _count: { select: { members: true } } },
+    });
+    if (!g) return null;
+    return {
+      id: g.id,
+      name: g.name,
+      tag: g.tag,
+      leaderPhoneMasked: maskPhoneNumber(g.leaderPhone),
+      level: g.level,
+      treasury: safeBigIntToNumber(g.treasury),
+      memberCount: g._count.members,
+      createdAt: g.createdAt.toISOString(),
+    };
+  }
+
+  async createGuild(
+    leaderPhone: string,
+    name: string,
+    tag: string,
+  ): Promise<{ ok: boolean; reason?: string; guild?: GuildSummaryDto }> {
+    const cleanName = name.trim();
+    const cleanTag = tag.trim().toUpperCase();
+    const exists = await this.prisma.guild.findFirst({
+      where: { OR: [{ name: cleanName }, { tag: cleanTag }] },
+    });
+    if (exists) return { ok: false, reason: 'Nama atau Tag Guild sudah digunakan.' };
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const g = await tx.guild.create({
+        data: { name: cleanName, tag: cleanTag, leaderPhone },
+      });
+      await tx.botUser.update({
+        where: { phone: leaderPhone },
+        data: { guildId: g.id },
+      });
+      return g;
+    });
+    return { ok: true, guild: (await this.getGuildById(created.id)) ?? undefined };
+  }
+
+  async joinGuild(
+    phone: string,
+    tagOrName: string,
+  ): Promise<{ ok: boolean; reason?: string; guild?: GuildSummaryDto }> {
+    const q = tagOrName.trim();
+    const found = await this.prisma.guild.findFirst({
+      where: {
+        OR: [{ tag: { equals: q, mode: 'insensitive' } }, { name: { equals: q, mode: 'insensitive' } }],
+      },
+    });
+    if (!found) return { ok: false, reason: 'Guild tidak ditemukan.' };
+    await this.prisma.botUser.update({ where: { phone }, data: { guildId: found.id } });
+    return { ok: true, guild: (await this.getGuildById(found.id)) ?? undefined };
+  }
+
+  async leaveGuild(phone: string): Promise<{ ok: boolean; reason?: string }> {
+    const user = await this.prisma.botUser.findUnique({ where: { phone } });
+    if (!user?.guildId) return { ok: false, reason: 'Kamu belum bergabung di guild mana pun.' };
+    await this.prisma.botUser.update({ where: { phone }, data: { guildId: null } });
+    return { ok: true };
+  }
+
+  async depositGuildTreasury(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; treasury?: number; guildTag?: string }> {
+    if (amount <= 0) return { ok: false, reason: 'Jumlah donasi harus lebih dari 0.' };
+    const amt = BigInt(amount);
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.botUser.findUnique({ where: { phone } });
+      if (!user?.guildId) return { ok: false, reason: 'Kamu belum tergabung di Guild.' };
+      const debited = await tx.botUser.updateMany({
+        where: { phone, points: { gte: amt } },
+        data: { points: { decrement: amt } },
+      });
+      if (debited.count === 0) return { ok: false, reason: 'Saldo points tidak mencukupi.' };
+      const guild = await tx.guild.update({
+        where: { id: user.guildId },
+        data: { treasury: { increment: amt } },
+      });
+      const treasuryNum = safeBigIntToNumber(guild.treasury);
+      const nextLevel = Math.max(guild.level, Math.floor(treasuryNum / 5000) + 1);
+      if (nextLevel > guild.level) {
+        await tx.guild.update({ where: { id: guild.id }, data: { level: nextLevel } });
+      }
+      return { ok: true, treasury: treasuryNum, guildTag: guild.tag };
+    });
+  }
+
+  async createConfessTicket(input: {
+    senderPhone: string;
+    targetPhone: string;
+    message: string;
+    mediaPath?: string | null;
+  }): Promise<ConfessTicketDto> {
+    const row = await this.prisma.confessTicket.create({
+      data: {
+        senderPhone: input.senderPhone,
+        targetPhone: input.targetPhone,
+        message: input.message,
+        mediaPath: input.mediaPath ?? null,
+        status: 'DELIVERED',
+      },
+    });
+    return {
+      id: row.id,
+      senderPhone: row.senderPhone,
+      targetPhone: row.targetPhone,
+      message: row.message,
+      mediaPath: row.mediaPath,
+      status: row.status,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  async findLatestConfessForTarget(targetPhone: string): Promise<ConfessTicketDto | null> {
+    const row = await this.prisma.confessTicket.findFirst({
+      where: { targetPhone },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!row) return null;
+    return {
+      id: row.id,
+      senderPhone: row.senderPhone,
+      targetPhone: row.targetPhone,
+      message: row.message,
+      mediaPath: row.mediaPath,
+      status: row.status,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  async listConfessTickets(limit = 50): Promise<ConfessTicketDto[]> {
+    const rows = await this.prisma.confessTicket.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      senderPhone: row.senderPhone,
+      targetPhone: row.targetPhone,
+      message: row.message,
+      mediaPath: row.mediaPath,
+      status: row.status,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  async getRpgOverview(
+    queues: RpgDashboardOverviewDto['queues'],
+  ): Promise<RpgDashboardOverviewDto> {
+    const [users, guilds, pets, invItems, totalConfessTickets] = await Promise.all([
+      this.listUsers(),
+      this.listGuilds(),
+      this.prisma.userPet.findMany(),
+      this.prisma.inventoryItem.findMany({ where: { quantity: { gt: 0 } } }),
+      this.prisma.confessTicket.count(),
+    ]);
+
+    const petMap = new Map(pets.map((p) => [p.userPhone, p.name]));
+    const guildMap = new Map(guilds.map((g) => [g.id, g.tag]));
+
+    const sortedWealth = [...users]
+      .filter((u) => !u.hideLeaderboard)
+      .sort((a, b) => b.points + b.bankBalance - (a.points + a.bankBalance))
+      .slice(0, 20);
+
+    const leaderboard = sortedWealth.map((u, idx) => ({
+      rank: idx + 1,
+      pushName: u.pushName,
+      phoneMasked: maskPhoneNumber(u.phone),
+      vipTier: u.vipTier,
+      level: u.level,
+      exp: u.exp,
+      walletPoints: u.points,
+      bankBalance: u.bankBalance,
+      totalWealth: u.points + u.bankBalance,
+      petName: petMap.get(u.phone) ?? null,
+      guildTag: u.guildId ? (guildMap.get(u.guildId) ?? null) : null,
+    }));
+
+    const rarityCounts: Record<string, number> = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
+    const itemTotals = new Map<string, { totalQuantity: number; rarity: string }>();
+    let totalInventoryUnits = 0;
+
+    for (const item of invItems) {
+      totalInventoryUnits += item.quantity;
+      rarityCounts[item.rarity] = (rarityCounts[item.rarity] ?? 0) + item.quantity;
+      const prev = itemTotals.get(item.itemCode) ?? { totalQuantity: 0, rarity: item.rarity };
+      itemTotals.set(item.itemCode, { totalQuantity: prev.totalQuantity + item.quantity, rarity: item.rarity });
+    }
+
+    const topItems = Array.from(itemTotals.entries())
+      .map(([itemCode, v]) => ({ itemCode, ...v }))
+      .sort((a, b) => b.totalQuantity - a.totalQuantity)
+      .slice(0, 10);
+
+    return {
+      leaderboard,
+      guilds,
+      economyStats: {
+        totalGuilds: guilds.length,
+        totalPets: pets.length,
+        totalInventoryUnits,
+        totalConfessTickets,
+        rarityCounts,
+        topItems,
+      },
+      queues,
+    };
   }
 
   async createRedeemCode(input: {
@@ -473,11 +1063,12 @@ export class PrismaBotStore implements BotStore {
       const userRow = await tx.botUser.upsert({
         where: { phone },
         update: {
-          points: { increment: redeem.rewardPoints },
+          points: { increment: BigInt(redeem.rewardPoints) },
           limitRemaining: { increment: redeem.rewardLimit },
           ...(redeem.rewardPremiumDays > 0
             ? {
                 premium: true,
+                vipTier: 'PRO',
                 premiumExpiredAt: new Date(Date.now() + redeem.rewardPremiumDays * 86_400_000),
               }
             : {}),
@@ -485,9 +1076,14 @@ export class PrismaBotStore implements BotStore {
         create: {
           phone,
           pushName: phone,
-          points: 500 + redeem.rewardPoints,
+          points: BigInt(500 + redeem.rewardPoints),
           limitRemaining: 25 + redeem.rewardLimit,
           premium: redeem.rewardPremiumDays > 0,
+          vipTier: redeem.rewardPremiumDays > 0 ? 'PRO' : 'FREE',
+          premiumExpiredAt:
+            redeem.rewardPremiumDays > 0
+              ? new Date(Date.now() + redeem.rewardPremiumDays * 86_400_000)
+              : null,
         },
       });
 

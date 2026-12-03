@@ -16,6 +16,7 @@ import type {
   MessageLogDto,
   QueueStatsDto,
   RedeemCodeDto,
+  RpgDashboardOverviewDto,
   SimulatorDispatchDto,
   SimulatorDispatchResultDto,
   UpdateBotUserDto,
@@ -57,6 +58,8 @@ export interface CommandsResponse {
 export interface HostedBotsListResponse {
   enabled: boolean;
   maxUserBots: number;
+  freeMaxBotsPerUser?: number;
+  premiumMaxBotsPerUser?: number;
   total: number;
   items: HostedBotPublicDto[];
 }
@@ -95,6 +98,7 @@ export const spyApi = {
       body: JSON.stringify({ key }),
     }),
   getOverview: () => apiRequest<DashboardOverviewDto>('/api/overview'),
+  getRpgOverview: () => apiRequest<RpgDashboardOverviewDto>('/api/rpg/overview'),
   getCommands: () => apiRequest<CommandsResponse>('/api/commands'),
   getMenuPreview: (senderName = 'Raffa', prefix?: string, botName?: string) => {
     const params = new URLSearchParams({ senderName });

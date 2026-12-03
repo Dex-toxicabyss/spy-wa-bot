@@ -2,11 +2,11 @@ import { COMMAND_CATEGORIES, formatSpyMenu } from '@spy/shared';
 import { describe, expect, it } from 'vitest';
 import { COMMAND_CATALOG, COMMAND_COUNT } from '../core/registry.js';
 
-describe('SPY 301-Command Registry & Menu Format', () => {
-  it('registers exactly 301 unique commands across 15 categories', () => {
-    expect(COMMAND_COUNT).toBe(301);
+describe('SPY Full Command Registry & Menu Format', () => {
+  it('registers all unique commands cleanly across 15 categories', () => {
+    expect(COMMAND_COUNT).toBe(469);
     const uniqueNames = new Set(COMMAND_CATALOG.map((c) => c.name));
-    expect(uniqueNames.size).toBe(301);
+    expect(uniqueNames.size).toBe(COMMAND_COUNT);
 
     const presentCategories = new Set(COMMAND_CATALOG.map((c) => c.category));
     expect(presentCategories.size).toBe(15);
@@ -41,7 +41,11 @@ describe('SPY 301-Command Registry & Menu Format', () => {
       prefix: '!',
       commands: COMMAND_CATALOG,
     });
-    expect(output.startsWith('╭───「 SPY 」\n│ • Halo: Raffa\n│ • Prefix: !\n│ • Total: 301 Commands\n╰────────────────────')).toBe(true);
+    expect(
+      output.startsWith(
+        `╭───「 SPY 」\n│ • Halo: Raffa\n│ • Prefix: !\n│ • Total: ${COMMAND_COUNT} Commands\n╰────────────────────`,
+      ),
+    ).toBe(true);
     expect(output).toContain('╭───「 STICKER 」\n│ • !sticker');
     expect(output.endsWith('Ketik !menu <command> untuk melihat panduan detail. 💡')).toBe(true);
   });

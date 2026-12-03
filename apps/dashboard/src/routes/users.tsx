@@ -18,6 +18,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -40,6 +47,7 @@ const EditUserSchema = z.object({
   points: z.coerce.number().int().min(0),
   limitRemaining: z.coerce.number().int().min(0),
   premium: z.boolean(),
+  vipTier: z.enum(['FREE', 'PRO', 'ULTIMATE']),
 });
 type EditUserValues = z.infer<typeof EditUserSchema>;
 
@@ -52,7 +60,7 @@ function UsersContent() {
 
   const form = useForm<EditUserValues>({
     resolver: zodResolver(EditUserSchema),
-    defaultValues: { points: 500, limitRemaining: 25, premium: false },
+    defaultValues: { points: 500, limitRemaining: 25, premium: false, vipTier: 'FREE' },
   });
 
   const openEditor = (user: BotUserDto) => {
@@ -61,6 +69,7 @@ function UsersContent() {
       points: user.points,
       limitRemaining: user.limitRemaining,
       premium: user.premium,
+      vipTier: user.vipTier ?? 'FREE',
     });
   };
 
@@ -151,7 +160,7 @@ function UsersContent() {
                             {u.premium ? (
                               <Badge className="gap-1 bg-amber-500/15 text-amber-900 border-amber-300">
                                 <Crown className="size-3" />
-                                Premium
+                                {u.vipTier === 'ULTIMATE' ? 'ULTIMATE (Max)' : 'PRO'}
                               </Badge>
                             ) : u.registered ? (
                               <Badge variant="secondary" className="gap-1">
@@ -278,6 +287,29 @@ function UsersContent() {
                 className="font-mono"
               />
             </div>
+            <div className="space-y-1.5">
+              <label htmlFor="vipTierSelect" className="text-xs font-medium">
+                VIP Tier (Multi-Bot Quota & RPG Multiplier)
+              </label>
+              <Select
+                value={form.watch('vipTier')}
+                onValueChange={(val: 'FREE' | 'PRO' | 'ULTIMATE') => {
+                  form.setValue('vipTier', val);
+                  form.setValue('premium', val !== 'FREE');
+                }}
+              >
+                <SelectTrigger id="vipTierSelect" className="font-mono text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="FREE">FREE — 1.0x RPG, maks 3 hosted bots</SelectItem>
+                  <SelectItem value="PRO">PRO — 1.5x RPG, hingga 10 bots, VIP Perks</SelectItem>
+                  <SelectItem value="ULTIMATE">
+                    ULTIMATE (Max) — 2.0x RPG, AutoFarm 2h, Max Games
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <div className="flex items-center justify-between rounded-lg border p-3">
               <div>
                 <div className="text-sm font-medium">Premium Membership</div>
@@ -287,7 +319,13 @@ function UsersContent() {
               </div>
               <Switch
                 checked={form.watch('premium')}
-                onCheckedChange={(v) => form.setValue('premium', v)}
+                onCheckedChange={(v) => {
+                  form.setValue('premium', v);
+                  form.setValue(
+                    'vipTier',
+                    v ? (form.getValues('vipTier') === 'ULTIMATE' ? 'ULTIMATE' : 'PRO') : 'FREE',
+                  );
+                }}
               />
             </div>
             <DialogFooter>

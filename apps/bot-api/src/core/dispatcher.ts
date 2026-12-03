@@ -29,9 +29,21 @@ import {
 } from '../commands/handlers/search-anime-downloader-handler.js';
 import type { AppEnv } from '../config/env.js';
 import type { AnonymousChatService } from '../services/anonymous-chat.js';
+import type { DuelService } from '../services/duel-service.js';
 import type { GameEngine } from '../services/game-engine.js';
 import type { BotStore } from '../store/types.js';
 import type { DispatchQueueController } from '../workers/media-worker.js';
+import type {
+  DownloaderQueueController,
+  MakerQueueController,
+} from '../commands/context.js';
+
+export interface DispatcherExtraServices {
+  duelService?: DuelService;
+  setAutoFarm?: (phone: string, enabled: boolean) => Promise<string>;
+  downloaderQueue?: DownloaderQueueController;
+  makerQueue?: MakerQueueController;
+}
 
 export interface InboundDispatchInput {
   botId?: string | null;
@@ -90,6 +102,7 @@ export class CommandDispatcher {
     private readonly anonService: AnonymousChatService,
     private readonly queue: DispatchQueueController,
     private readonly env: AppEnv,
+    private readonly extraServices: DispatcherExtraServices = {},
   ) {}
 
   async dispatchWebhookPayload(payload: MetaWebhookPayload): Promise<void> {
@@ -134,7 +147,18 @@ export class CommandDispatcher {
     const rawAdapter = input.adapterOverride ?? this.defaultAdapter;
     const adapter = wrapReplyTargetAdapter(rawAdapter, input.senderPhone, input.replyJid);
     const config = await activeStore.getConfig();
-    const user = await activeStore.getOrCreateUser(input.senderPhone, input.senderName);
+    let user = await activeStore.getOrCreateUser(input.senderPhone, input.senderName);
+    if (
+      user.premium &&
+      user.premiumExpiredAt &&
+      new Date(user.premiumExpiredAt).getTime() <= Date.now()
+    ) {
+      user = (await activeStore.updateUser(user.phone, {
+        premium: false,
+        vipTier: 'FREE',
+        premiumExpiredAt: null,
+      })) ?? { ...user, premium: false, vipTier: 'FREE', premiumExpiredAt: null };
+    }
     const isOwner = ownerNumbers.includes(input.senderPhone);
     const rawText = input.messageText.trim();
 
@@ -283,6 +307,28 @@ export class CommandDispatcher {
       return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
     }
 
+    if (cmd.accessLevel === 'registered' && !user.registered && !isOwner) {
+      const msg = `📝 Daftar akun terlebih dahulu dengan *${config.prefix}register <nama>* untuk memakai *${config.prefix}${cmd.name}*.`;
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
+    }
+
+    if (
+      !isOwner &&
+      (cmd.accessLevel === 'premium' || cmd.minPlan === 'PRO' || cmd.minPlan === 'ULTIMATE')
+    ) {
+      if (!user.premium && user.vipTier === 'FREE') {
+        const msg = `⭐ Fitur *${config.prefix}${cmd.name}* khusus member Premium (*PRO / ULTIMATE*). Ketik *${config.prefix}buy premium* atau upgrade di dashboard.`;
+        await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+        return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
+      }
+      if (cmd.minPlan === 'ULTIMATE' && user.vipTier !== 'ULTIMATE') {
+        const msg = `💎 Fitur *${config.prefix}${cmd.name}* khusus paket *ULTIMATE (Max)*.`;
+        await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+        return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
+      }
+    }
+
     if (!isOwner && cmd.cooldownSeconds > 0) {
       const cd = await activeStore.checkCooldown(input.senderPhone, cmd.name, cmd.cooldownSeconds);
       if (!cd.allowed) {
@@ -324,6 +370,10 @@ export class CommandDispatcher {
       gameEngine: this.gameEngine,
       anonService: this.anonService,
       queue: this.queue,
+      duelService: this.extraServices.duelService,
+      setAutoFarm: this.extraServices.setAutoFarm,
+      downloaderQueue: this.extraServices.downloaderQueue,
+      makerQueue: this.extraServices.makerQueue,
       env: scopedEnv,
       startedAtMs,
     };
@@ -386,7 +436,7 @@ export class CommandDispatcher {
         activeStore.incrementCommandUsage(cmd.name),
         activeStore.updateUser(user.phone, {
           commandCountDelta: 1,
-          exp: user.exp + 5,
+          expDelta: 5,
         }),
       ]);
 

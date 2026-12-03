@@ -1,3 +1,4 @@
+import { COMMAND_COUNT } from '../../core/registry.js';
 import { KHODAM_LIST, ZODIAC_DATA } from '../../data/knowledge-base.js';
 import { toAlayText, transformVowel, type TargetVowel } from '../../utils/text-transforms.js';
 import { calculateWeton } from '../../utils/weton.js';
@@ -137,7 +138,7 @@ export async function handleFunCommand(ctx: CommandExecutionContext): Promise<st
       'Jalan-jalan ke kota Tua,',
       'Jangan lupa membeli jamu.',
       'Bot WhatsApp resmi Meta v21 tiba,',
-      'Siap melayani 301 perintah untukmu!',
+      `Siap melayani ${COMMAND_COUNT} perintah untukmu!`,
     ].join('\n');
     await adapter.sendText(senderPhone, msg);
     return msg;
@@ -158,6 +159,12 @@ export async function handleFunCommand(ctx: CommandExecutionContext): Promise<st
       ppcp: `🖼️ Tema PP Couple: Emerald Minimalist • Gunakan *${config.prefix}avatar* untuk membuat monogram pasangan!`,
     };
     const msg = map[name]!;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'randomtag') {
+    const msg = `🎯 Pilihan acak jatuh kepada *@${senderPhone}*!`;
     await adapter.sendText(senderPhone, msg);
     return msg;
   }

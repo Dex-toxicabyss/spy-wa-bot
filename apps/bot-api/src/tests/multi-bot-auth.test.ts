@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { COMMAND_COUNT } from '../core/registry.js';
 import { buildBotApp, type BuiltBotApp } from '../server.js';
 
 describe('Admin Auth Guard (Option 3) & Multi-Bot Isolation', () => {
   const ADMIN_KEY = 'super-secret-admin-key-2026';
   let built: BuiltBotApp;
   let prodLocked: BuiltBotApp;
+  let quotaApp: BuiltBotApp;
 
   beforeAll(async () => {
     built = await buildBotApp({
@@ -24,17 +26,29 @@ describe('Admin Auth Guard (Option 3) & Multi-Bot Isolation', () => {
       MULTI_BOT_ENABLED: true,
       MAX_USER_BOTS: 2,
     });
+
+    quotaApp = await buildBotApp({
+      NODE_ENV: 'test',
+      BOT_STORAGE_MODE: 'memory',
+      WHATSAPP_ADAPTER: 'cloud',
+      ADMIN_API_KEY: ADMIN_KEY,
+      MULTI_BOT_ENABLED: true,
+      MAX_USER_BOTS: 20,
+      FREE_MAX_BOTS_PER_USER: 3,
+      PREMIUM_MAX_BOTS_PER_USER: 10,
+    });
   });
 
   afterAll(async () => {
     await built.shutdown();
     await prodLocked.shutdown();
+    await quotaApp.shutdown();
   });
 
   it('keeps public catalog & menu preview open while blocking admin endpoints without ADMIN_API_KEY', async () => {
     const cmdsRes = await built.app.inject({ method: 'GET', url: '/api/commands' });
     expect(cmdsRes.statusCode).toBe(200);
-    expect(cmdsRes.json().total).toBe(301);
+    expect(cmdsRes.json().total).toBe(COMMAND_COUNT);
 
     const previewRes = await built.app.inject({
       method: 'GET',
@@ -171,5 +185,86 @@ describe('Admin Auth Guard (Option 3) & Multi-Bot Isolation', () => {
     });
     expect(delRes.statusCode).toBe(200);
     expect(delRes.json().ok).toBe(true);
+  });
+
+  it('enforces FREE 3-bot limit and allows >3 bots after upgrading owner to PRO/ULTIMATE', async () => {
+    const ownerPhone = '6285500011223';
+
+    for (let i = 1; i <= 3; i += 1) {
+      const res = await quotaApp.app.inject({
+        method: 'POST',
+        url: '/api/bots',
+        payload: {
+          botName: `FreeBot${i}`,
+          prefix: '!',
+          ownerPhone,
+          mode: 'public',
+        },
+      });
+      expect(res.statusCode).toBe(201);
+    }
+
+    // 4th bot on FREE must return 403
+    const blockedRes = await quotaApp.app.inject({
+      method: 'POST',
+      url: '/api/bots',
+      payload: {
+        botName: 'FreeBot4Blocked',
+        prefix: '.',
+        ownerPhone,
+        mode: 'public',
+      },
+    });
+    expect(blockedRes.statusCode).toBe(403);
+    expect(blockedRes.json().error).toContain('Akun Reguler maksimal 3 bot');
+
+    // Admin upgrades user to PRO -> 4th bot allowed
+    const upgradeRes = await quotaApp.app.inject({
+      method: 'PATCH',
+      url: `/api/users/${ownerPhone}`,
+      headers: { 'x-admin-key': ADMIN_KEY },
+      payload: {
+        premium: true,
+        vipTier: 'PRO',
+        premiumExpiredAt: new Date(Date.now() + 86_400_000).toISOString(),
+      },
+    });
+    expect(upgradeRes.statusCode).toBe(200);
+
+    const fourthRes = await quotaApp.app.inject({
+      method: 'POST',
+      url: '/api/bots',
+      payload: {
+        botName: 'ProBot4',
+        prefix: '.',
+        ownerPhone,
+        mode: 'public',
+      },
+    });
+    expect(fourthRes.statusCode).toBe(201);
+
+    // Expiring premium downgrades back to FREE and enforces 3-bot limit again
+    await quotaApp.app.inject({
+      method: 'PATCH',
+      url: `/api/users/${ownerPhone}`,
+      headers: { 'x-admin-key': ADMIN_KEY },
+      payload: {
+        premium: true,
+        vipTier: 'PRO',
+        premiumExpiredAt: new Date(Date.now() - 10_000).toISOString(),
+      },
+    });
+
+    const expiredBlockedRes = await quotaApp.app.inject({
+      method: 'POST',
+      url: '/api/bots',
+      payload: {
+        botName: 'ExpiredBlockedBot5',
+        prefix: '/',
+        ownerPhone,
+        mode: 'public',
+      },
+    });
+    expect(expiredBlockedRes.statusCode).toBe(403);
   });
 });

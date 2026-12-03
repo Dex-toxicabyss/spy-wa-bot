@@ -1,3 +1,4 @@
+import { handleConfessCommand } from '../anonymous/confess-handler.js';
 import type { CommandExecutionContext } from '../context.js';
 
 export async function handleGameCommand(ctx: CommandExecutionContext): Promise<string> {
@@ -50,7 +51,7 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
     const flip = Math.random() < 0.5 ? 'head' : 'tail';
     const won = pick === flip;
     if (won) {
-      await store.updateUser(user.phone, { pointsDelta: 80, exp: user.exp + 20 });
+      await store.updateUser(user.phone, { pointsDelta: 80, expDelta: 20 });
     }
     const msg = `🪙 Hasil lemparan: *${flip.toUpperCase()}*! ${won ? 'Menang +80 Points!' : 'Coba lagi!'}`;
     await adapter.sendText(senderPhone, msg);
@@ -110,7 +111,9 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
   if (name === 'stop') {
     const stopped = await anonService.stopMatch(senderPhone);
     if (!stopped.ended) {
-      const msg = `ℹ️ Kamu tidak sedang dalam sesi Anonymous Chat.`;
+      await store.updateUser(user.phone, { confessBlocked: true });
+      const msg =
+        '🛡️ Penerimaan Anonymous / Menfess / Confess dihentikan & diblokir untuk nomor kamu. Ketik *!confess unblock* untuk membuka kembali.';
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -198,29 +201,8 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
     return msg;
   }
 
-  if (name === 'menfess' || name === 'confess') {
-    const [rawPhone = '', body = ''] = rawArgs.split('|', 2);
-    const target = rawPhone.replace(/\D/g, '');
-    if (!target || !body.trim()) {
-      const msg = `Gunakan: *${prefix}${name} <nomor_wa>|<pesan rahasia>*`;
-      await adapter.sendText(senderPhone, msg);
-      return msg;
-    }
-    await adapter.sendText(
-      target,
-      `💌 *Pesan ${name === 'confess' ? 'Confess' : 'Menfess'} Rahasia:*\n"${body.trim()}"\n\n_(Balas dengan *${prefix}balas <pesan>*)_`,
-    );
-    const msg = `✅ Pesan rahasia terkirim ke *${target}*!`;
-    await adapter.sendText(senderPhone, msg);
-    return msg;
-  }
-
-  if (name === 'balas') {
-    const msg = rawArgs.trim()
-      ? `✅ Balasan menfess kamu ("${rawArgs.trim()}") telah dicatat!`
-      : `Gunakan: *${prefix}balas <isi_balasan>*`;
-    await adapter.sendText(senderPhone, msg);
-    return msg;
+  if (name === 'menfess' || name === 'confess' || name === 'balas' || name === 'confessmedia') {
+    return handleConfessCommand(ctx);
   }
 
   return 'Anonymous selesai';

@@ -226,9 +226,15 @@ export function HostedBotStudio() {
             scan QR pakai WhatsApp masing-masing (terisolasi dari bot utama).
           </p>
         </div>
-        <Badge variant="secondary" className="w-fit font-mono text-xs tabular-nums">
-          {botsData?.total ?? 0} / {botsData?.maxUserBots ?? 5} Active Slots
-        </Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="w-fit font-mono text-xs tabular-nums">
+            FREE: maks {botsData?.freeMaxBotsPerUser ?? auth?.freeMaxBotsPerUser ?? 3} bot •
+            PRO/ULTIMATE: {botsData?.premiumMaxBotsPerUser ?? auth?.premiumMaxBotsPerUser ?? 10} bot
+          </Badge>
+          <Badge variant="secondary" className="w-fit font-mono text-xs tabular-nums">
+            {botsData?.total ?? 0} / {botsData?.maxUserBots ?? 20} Server Slots
+          </Badge>
+        </div>
       </div>
 
       {botsData && !botsData.enabled ? (

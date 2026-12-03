@@ -11,6 +11,7 @@ import sharp from 'sharp';
 const execFileAsync = promisify(execFile);
 
 export const MAX_MEDIA_FILE_BYTES = 16 * 1024 * 1024;
+export const MAX_DOCUMENT_FILE_BYTES = 100 * 1024 * 1024;
 
 function escapeXml(input: string): string {
   return input
@@ -220,17 +221,27 @@ export async function renderMakerImagePng(
   kind: string,
   text: string,
   author: string,
+  mediaBase64?: string,
 ): Promise<Buffer> {
   const cleanText = text.trim() || 'SPY WhatsApp Cloud API v21.0';
   const lines = wrapLines(cleanText, 38, 7);
   const safeAuthor = escapeXml(author.slice(0, 32));
+  const handle = escapeXml(author.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'spyuser');
+
+  let basePipeline: sharp.Sharp | null = null;
+  if (mediaBase64) {
+    const cleanB64 = mediaBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+    if (cleanB64.length > 24) {
+      basePipeline = sharp(Buffer.from(cleanB64, 'base64')).resize(900, 560, { fit: 'cover' });
+    }
+  }
 
   let svg = '';
   if (kind === 'carbon') {
     const codeLines = lines
       .map(
         (line, i) =>
-          `<text x="72" y="${178 + i * 36}" font-family="monospace" font-size="24" fill="#E2E8F0">${escapeXml(line)}</text>`,
+          `<text x="72" y="${178 + i * 36}" font-family="monospace" font-size="24" fill="#A7F3D0">${escapeXml(line)}</text>`,
       )
       .join('');
     svg = `<svg width="900" height="520" xmlns="http://www.w3.org/2000/svg">
@@ -241,6 +252,86 @@ export async function renderMakerImagePng(
       <circle cx="136" cy="82" r="9" fill="#22C55E"/>
       <text x="450" y="88" text-anchor="middle" font-family="monospace" font-size="18" fill="#94A3B8">spy-snippet.ts</text>
       ${codeLines}
+    </svg>`;
+  } else if (kind === 'tweet') {
+    const tweetLines = lines
+      .map(
+        (line, i) =>
+          `<text x="76" y="${210 + i * 38}" font-family="sans-serif" font-size="28" fill="#0F172A">${escapeXml(line)}</text>`,
+      )
+      .join('');
+    svg = `<svg width="900" height="500" xmlns="http://www.w3.org/2000/svg">
+      <rect width="900" height="500" fill="#F1F5F9"/>
+      <rect x="48" y="48" width="804" height="404" rx="24" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="2"/>
+      <circle cx="108" cy="112" r="32" fill="#047857"/>
+      <text x="108" y="122" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="26" fill="#FFFFFF">${escapeXml(safeAuthor.slice(0, 2).toUpperCase())}</text>
+      <text x="156" y="106" font-family="sans-serif" font-weight="700" font-size="24" fill="#0F172A">${safeAuthor} ✓</text>
+      <text x="156" y="134" font-family="monospace" font-size="18" fill="#64748B">@${handle} • X Studio</text>
+      ${tweetLines}
+      <line x1="76" y1="382" x2="824" y2="382" stroke="#E2E8F0" stroke-width="1.5"/>
+      <text x="76" y="420" font-family="monospace" font-size="18" fill="#475569">💬 42   🔁 128   ❤️ 1.4K   📊 18.2K</text>
+    </svg>`;
+  } else if (
+    kind === 'fakechat' ||
+    kind === 'iqc' ||
+    kind === 'iqcpink' ||
+    kind === 'tiktokqc' ||
+    kind === 'fakech' ||
+    kind === 'fakeml' ||
+    kind === 'fakestoryig'
+  ) {
+    const isDark = kind === 'iqc' || kind === 'tiktokqc' || kind === 'fakeml';
+    const bg = kind === 'iqcpink' ? '#FDF2F8' : isDark ? '#0F172A' : '#ECE5DD';
+    const bubble = kind === 'iqcpink' ? '#FBCFE8' : isDark ? '#1E293B' : '#FFFFFF';
+    const textFill = isDark ? '#F8FAFC' : '#0F172A';
+    const chatLines = lines
+      .map(
+        (line, i) =>
+          `<text x="96" y="${214 + i * 36}" font-family="sans-serif" font-size="26" fill="${textFill}">${escapeXml(line)}</text>`,
+      )
+      .join('');
+    svg = `<svg width="900" height="460" xmlns="http://www.w3.org/2000/svg">
+      <rect width="900" height="460" fill="${bg}"/>
+      <rect x="64" y="88" width="772" height="292" rx="24" fill="${bubble}" stroke="#CBD5E1" stroke-width="2"/>
+      <text x="96" y="148" font-family="sans-serif" font-weight="700" font-size="24" fill="#059669">${safeAuthor} • ${escapeXml(kind.toUpperCase())}</text>
+      ${chatLines}
+      <text x="710" y="348" font-family="monospace" font-size="17" fill="#64748B">✓✓ Terkirim</text>
+    </svg>`;
+  } else if (kind === 'avatar' || kind === 'logo' || kind === 'iqcimage') {
+    const initials = escapeXml(cleanText.slice(0, 2).toUpperCase());
+    svg = `<svg width="640" height="640" xmlns="http://www.w3.org/2000/svg">
+      <rect width="640" height="640" fill="#064E3B"/>
+      <circle cx="320" cy="300" r="190" fill="#10B981" stroke="#A7F3D0" stroke-width="10"/>
+      <text x="320" y="335" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="136" fill="#FFFFFF">${initials}</text>
+      <text x="320" y="575" text-anchor="middle" font-family="monospace" font-size="28" fill="#A7F3D0">${escapeXml(cleanText.slice(0, 24))}</text>
+    </svg>`;
+  } else if (kind === 'quoteimg') {
+    const quoteLines = lines
+      .map(
+        (line, i) =>
+          `<text x="450" y="${210 + i * 42}" text-anchor="middle" font-family="serif" font-size="34" fill="#F8FAFC">"${escapeXml(line)}"</text>`,
+      )
+      .join('');
+    svg = `<svg width="900" height="540" xmlns="http://www.w3.org/2000/svg">
+      <rect width="900" height="540" fill="#064E3B"/>
+      <rect x="36" y="36" width="828" height="468" rx="20" fill="none" stroke="#6EE7B7" stroke-width="3"/>
+      ${quoteLines}
+      <text x="450" y="455" text-anchor="middle" font-family="monospace" font-size="20" fill="#A7F3D0">— ${safeAuthor} • SPY Quote Studio</text>
+    </svg>`;
+  } else if (kind === 'wanted') {
+    svg = `<svg width="900" height="560" xmlns="http://www.w3.org/2000/svg">
+      <rect width="900" height="560" fill="${basePipeline ? 'none' : '#FEF3C7'}"/>
+      <rect x="28" y="28" width="844" height="504" fill="none" stroke="#78350F" stroke-width="12"/>
+      <text x="450" y="110" text-anchor="middle" font-family="serif" font-weight="800" font-size="68" fill="#78350F">WANTED</text>
+      <text x="450" y="295" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="46" fill="#451A03">${escapeXml(cleanText.slice(0, 26).toUpperCase())}</text>
+      <text x="450" y="470" text-anchor="middle" font-family="serif" font-weight="700" font-size="38" fill="#92400E">BOUNTY: $1,000,000 POINTS</text>
+    </svg>`;
+  } else if (kind === 'triggered') {
+    svg = `<svg width="900" height="560" xmlns="http://www.w3.org/2000/svg">
+      <rect width="900" height="560" fill="${basePipeline ? 'rgba(220,38,38,0.22)' : '#18181B'}"/>
+      <text x="450" y="250" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="40" fill="#FFFFFF">${escapeXml(cleanText.slice(0, 30))}</text>
+      <rect x="0" y="430" width="900" height="130" fill="#DC2626"/>
+      <text x="450" y="514" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="64" fill="#FFFFFF">TRIGGERED</text>
     </svg>`;
   } else if (kind === 'nulis' || kind === 'folio') {
     const ruleLines = Array.from({ length: 10 }, (_, idx) => {
@@ -285,6 +376,13 @@ export async function renderMakerImagePng(
       <text x="450" y="365" text-anchor="middle" font-family="sans-serif" font-size="22" fill="#334155">Atas kontribusi aktif dalam ekosistem SPY WA Bot</text>
       <text x="450" y="460" text-anchor="middle" font-family="monospace" font-size="18" fill="#047857">Diverifikasi oleh ${safeAuthor} • Cloud API v21.0</text>
     </svg>`;
+  } else if (kind === 'hartatahta') {
+    svg = `<svg width="900" height="560" xmlns="http://www.w3.org/2000/svg">
+      <rect width="900" height="560" fill="#09090B"/>
+      <text x="450" y="190" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="78" fill="#FDE047">HARTA</text>
+      <text x="450" y="295" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="78" fill="#34D399">TAHTA</text>
+      <text x="450" y="405" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="72" fill="#F472B6">${escapeXml(cleanText.slice(0, 16).toUpperCase())}</text>
+    </svg>`;
   } else {
     const bodyText = lines
       .map(
@@ -302,10 +400,39 @@ export async function renderMakerImagePng(
     </svg>`;
   }
 
-  let pipeline = sharp(Buffer.from(svg));
+  let pipeline: sharp.Sharp;
+  if (
+    basePipeline &&
+    (kind === 'grayscale' ||
+      kind === 'invert' ||
+      kind === 'pixel' ||
+      kind === 'sepia' ||
+      kind === 'blur' ||
+      kind === 'hd' ||
+      kind === 'swhd')
+  ) {
+    pipeline = basePipeline;
+  } else if (basePipeline && (kind === 'wanted' || kind === 'triggered')) {
+    pipeline = basePipeline.composite([{ input: Buffer.from(svg), gravity: 'center' }]);
+  } else {
+    pipeline = sharp(Buffer.from(svg));
+  }
+
   if (kind === 'blur') pipeline = pipeline.blur(3);
+  if (kind === 'hd' || kind === 'swhd') pipeline = pipeline.sharpen();
   if (kind === 'grayscale') pipeline = pipeline.grayscale();
   if (kind === 'invert') pipeline = pipeline.negate({ alpha: false });
+  if (kind === 'sepia' || kind === 'wanted') {
+    pipeline = pipeline.recomb([
+      [0.393, 0.769, 0.189],
+      [0.349, 0.686, 0.168],
+      [0.272, 0.534, 0.131],
+    ]);
+  }
+  if (kind === 'pixel') {
+    const tiny = await pipeline.resize(56, 32, { kernel: 'nearest' }).png().toBuffer();
+    pipeline = sharp(tiny).resize(900, 500, { kernel: 'nearest' });
+  }
   return pipeline.png().toBuffer();
 }
 

@@ -1,8 +1,8 @@
-import ytSearch from 'yt-search';
 import { PERIODIC_ELEMENTS, PRAYER_SCHEDULES, SURAH_DATA } from '../../data/knowledge-base.js';
 import { safeFetchJson } from '../../utils/http.js';
 import { renderMakerImagePng } from '../../services/media-renderer.js';
 import type { CommandExecutionContext } from '../context.js';
+import { handleDownloaderSuiteCommand } from '../downloader/downloader-handler.js';
 
 export async function handleSearchCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, rawArgs, args, adapter, senderPhone, config } = ctx;
@@ -219,43 +219,5 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
 }
 
 export async function handleDownloaderCommand(ctx: CommandExecutionContext): Promise<string> {
-  const { command, rawArgs, adapter, senderPhone, config } = ctx;
-  const name = command.name;
-  const query = rawArgs.trim();
-
-  if (name === 'ytsearch' || name === 'play') {
-    if (!query) {
-      const msg = `Gunakan: *${config.prefix}${name} <judul lagu atau video>*`;
-      await adapter.sendText(senderPhone, msg);
-      return msg;
-    }
-    try {
-      const results = await Promise.race([
-        ytSearch(query),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-      ]);
-      const videos = results?.videos.slice(0, 5) ?? [];
-      if (videos.length > 0) {
-        const msg = [
-          `🎬 *Hasil YouTube Search: "${query}"*`,
-          ...videos.map(
-            (v, idx) => `${idx + 1}. *${v.title}* (${v.timestamp}) — ${v.url}`,
-          ),
-        ].join('\n');
-        await adapter.sendText(senderPhone, msg);
-        return msg;
-      }
-    } catch {
-      // fallback below
-    }
-    const fallback = `🎬 Pencarian YouTube untuk "${query}" sedang offline; buka https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
-    await adapter.sendText(senderPhone, fallback);
-    return fallback;
-  }
-
-  const msg = query
-    ? `📥 *Parser ${name.toUpperCase()}*: Tautan/query \`${query}\` telah divalidasi dan siap diproses di jalur Cloud API.`
-    : `Gunakan: *${config.prefix}${name} <url_atau_kata_kunci>*`;
-  await adapter.sendText(senderPhone, msg);
-  return msg;
+  return handleDownloaderSuiteCommand(ctx);
 }

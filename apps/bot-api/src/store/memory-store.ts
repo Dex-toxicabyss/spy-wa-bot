@@ -7,11 +7,23 @@ import {
   COMMAND_CATEGORIES,
   type CommandMetadata,
   type CommandUpdateDto,
+  type ConfessTicketDto,
   type DashboardOverviewDto,
+  type GuildSummaryDto,
+  type InventoryItemDto,
   type MessageLogDto,
   type QueueStatsDto,
   type RedeemCodeDto,
+  type RpgDashboardOverviewDto,
+  type UserPetDto,
+  type VipTier,
 } from '@spy/shared';
+import {
+  computeLevelFromExp,
+  inferItemRarity,
+  maskPhoneNumber,
+  resolveVipPatch,
+} from './helpers.js';
 import type {
   ActiveGameState,
   BotStore,
@@ -37,6 +49,10 @@ export class MemoryBotStore implements BotStore {
   private activeGames = new Map<string, ActiveGameState>();
   private anonSessions = new Map<string, AnonSessionDto & { consentedPhones: Set<string> }>();
   private hostedBots = new Map<string, HostedBotRecord>();
+  private pets = new Map<string, UserPetDto>();
+  private guilds = new Map<string, GuildSummaryDto & { leaderPhone: string; memberPhones: Set<string> }>();
+  private confessTickets: ConfessTicketDto[] = [];
+  private phoneLocks = new Map<string, Promise<unknown>>();
 
   constructor(initialConfig?: Partial<BotConfigDto>) {
     this.config = {
@@ -157,15 +173,22 @@ export class MemoryBotStore implements BotStore {
         pushName: u.pushName,
         registered: u.registered ?? false,
         premium: u.premium ?? false,
+        vipTier: u.premium ? (idx === 0 ? 'ULTIMATE' : 'PRO') : 'FREE',
         premiumExpiredAt: u.premium ? new Date(now + 30 * 86_400_000).toISOString() : null,
         banned: u.banned ?? false,
         banReason: u.banReason ?? null,
         hideLeaderboard: false,
+        confessBlocked: false,
         gender: u.gender ?? 'any',
         level: u.level ?? 1,
         exp: u.exp ?? 0,
         points: u.points ?? 500,
         bankBalance: u.bankBalance ?? 0,
+        energy: 100,
+        maxEnergy: 100,
+        lastEnergyAt: new Date(now).toISOString(),
+        lastWorkAt: null,
+        guildId: null,
         limitRemaining: u.limitRemaining ?? 25,
         inventory: u.inventory ?? {},
         stickerPack: 'SPY WA Bot',
@@ -193,7 +216,7 @@ export class MemoryBotStore implements BotStore {
 
     this.autoResponMap.set('halo spy', {
       keyword: 'halo spy',
-      reply: 'Halo! Ketik *!menu* untuk melihat seluruh 301 perintah SPY WA Bot.',
+      reply: `Halo! Ketik *!menu* untuk melihat seluruh ${this.commands.size} perintah SPY WA Bot.`,
       createdBy: '6281234567890',
       createdAt: new Date(now - 86_400_000).toISOString(),
     });
@@ -217,7 +240,7 @@ export class MemoryBotStore implements BotStore {
         cat: 'MAIN',
         status: 'SUCCESS',
         latency: 14,
-        preview: '╭───「 SPY 」 • Total: 301 Commands',
+        preview: `╭───「 SPY 」 • Total: ${this.commands.size} Commands`,
         minsAgo: 4,
       },
       {
@@ -361,6 +384,7 @@ export class MemoryBotStore implements BotStore {
       ...(patch.cooldownSeconds !== undefined ? { cooldownSeconds: patch.cooldownSeconds } : {}),
       ...(patch.limitCost !== undefined ? { limitCost: patch.limitCost } : {}),
       ...(patch.coinCost !== undefined ? { coinCost: patch.coinCost } : {}),
+      ...(patch.accessLevel !== undefined ? { accessLevel: patch.accessLevel } : {}),
     };
     this.commands.set(updated.name, updated);
     return { ...updated };
@@ -382,6 +406,25 @@ export class MemoryBotStore implements BotStore {
     return found ? { ...found, inventory: { ...found.inventory } } : null;
   }
 
+  private async withUserLocks<T>(phones: string[], fn: () => Promise<T>): Promise<T> {
+    const keys = [...new Set(phones)].sort();
+    const waitAll = keys.map((k) => this.phoneLocks.get(k) ?? Promise.resolve());
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const combined = Promise.all(waitAll).then(() => gate);
+    for (const k of keys) {
+      this.phoneLocks.set(k, combined);
+    }
+    try {
+      await Promise.all(waitAll);
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
   async getOrCreateUser(phone: string, pushName = 'User'): Promise<BotUserRecord> {
     const existing = this.users.get(phone);
     if (existing) {
@@ -396,15 +439,22 @@ export class MemoryBotStore implements BotStore {
       pushName,
       registered: false,
       premium: false,
+      vipTier: 'FREE',
       premiumExpiredAt: null,
       banned: false,
       banReason: null,
       hideLeaderboard: false,
+      confessBlocked: false,
       gender: 'any',
       level: 1,
       exp: 0,
       points: this.config.defaultDailyPoints,
       bankBalance: 0,
+      energy: 100,
+      maxEnergy: 100,
+      lastEnergyAt: nowIso,
+      lastWorkAt: null,
+      guildId: null,
       limitRemaining: this.config.defaultDailyLimit,
       inventory: {},
       stickerPack: 'SPY WA Bot',
@@ -431,23 +481,39 @@ export class MemoryBotStore implements BotStore {
           ? Math.max(0, existing.points + patch.pointsDelta)
           : existing.points;
 
-    const nextExp = patch.exp ?? existing.exp;
-    const computedLevel = patch.level ?? Math.max(1, Math.floor(Math.sqrt(nextExp / 100)) + 1);
+    const nextExp =
+      patch.exp !== undefined
+        ? Math.max(0, patch.exp)
+        : patch.expDelta !== undefined
+          ? Math.max(0, existing.exp + patch.expDelta)
+          : existing.exp;
+    const computedLevel = patch.level ?? computeLevelFromExp(nextExp);
+    const resolvedVip = resolveVipPatch(patch, existing.premium, existing.vipTier);
 
     const updated: BotUserRecord = {
       ...existing,
       pushName: patch.pushName ?? existing.pushName,
       registered: patch.registered ?? existing.registered,
-      premium: patch.premium ?? existing.premium,
+      premium: resolvedVip.premium,
+      vipTier: resolvedVip.vipTier,
       premiumExpiredAt:
         patch.premiumExpiredAt !== undefined ? patch.premiumExpiredAt : existing.premiumExpiredAt,
       banned: patch.banned ?? existing.banned,
       banReason: patch.banReason !== undefined ? patch.banReason : existing.banReason,
       hideLeaderboard: patch.hideLeaderboard ?? existing.hideLeaderboard,
+      confessBlocked: patch.confessBlocked ?? existing.confessBlocked,
       gender: patch.gender ?? existing.gender,
       points: nextPoints,
       bankBalance:
         patch.bankBalance !== undefined ? Math.max(0, patch.bankBalance) : existing.bankBalance,
+      energy:
+        patch.energy !== undefined
+          ? Math.max(0, Math.min(patch.maxEnergy ?? existing.maxEnergy, patch.energy))
+          : existing.energy,
+      maxEnergy: patch.maxEnergy ?? existing.maxEnergy,
+      lastEnergyAt: patch.lastEnergyAt ?? existing.lastEnergyAt,
+      lastWorkAt: patch.lastWorkAt !== undefined ? patch.lastWorkAt : existing.lastWorkAt,
+      guildId: patch.guildId !== undefined ? patch.guildId : existing.guildId,
       limitRemaining:
         patch.limitRemaining !== undefined
           ? Math.max(0, patch.limitRemaining)
@@ -485,14 +551,372 @@ export class MemoryBotStore implements BotStore {
   ): Promise<{ ok: boolean; reason?: string; from?: BotUserRecord; to?: BotUserRecord }> {
     if (amount <= 0) return { ok: false, reason: 'Jumlah transfer harus lebih dari 0.' };
     if (fromPhone === toPhone) return { ok: false, reason: 'Tidak bisa transfer ke diri sendiri.' };
-    const sender = this.users.get(fromPhone);
-    if (!sender) return { ok: false, reason: 'Pengirim tidak ditemukan.' };
-    if (sender.points < amount) return { ok: false, reason: 'Saldo points tidak mencukupi.' };
+    return this.withUserLocks([fromPhone, toPhone], async () => {
+      const sender = this.users.get(fromPhone);
+      if (!sender) return { ok: false, reason: 'Pengirim tidak ditemukan.' };
+      if (sender.points < amount) return { ok: false, reason: 'Saldo points tidak mencukupi.' };
 
-    const receiver = await this.getOrCreateUser(toPhone, toPhone);
-    const updatedSender = await this.updateUser(fromPhone, { points: sender.points - amount });
-    const updatedReceiver = await this.updateUser(toPhone, { points: receiver.points + amount });
-    return { ok: true, from: updatedSender ?? undefined, to: updatedReceiver ?? undefined };
+      const receiver = await this.getOrCreateUser(toPhone, toPhone);
+      const updatedSender = await this.updateUser(fromPhone, { points: sender.points - amount });
+      const updatedReceiver = await this.updateUser(toPhone, { points: receiver.points + amount });
+      return { ok: true, from: updatedSender ?? undefined, to: updatedReceiver ?? undefined };
+    });
+  }
+
+  async depositPoints(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    if (amount <= 0) return { ok: false, reason: 'Jumlah deposit harus lebih dari 0.' };
+    return this.withUserLocks([phone], async () => {
+      const user = this.users.get(phone);
+      if (!user) return { ok: false, reason: 'Pengguna tidak ditemukan.' };
+      if (user.points < amount) return { ok: false, reason: 'Saldo dompet tidak mencukupi.' };
+      const updated = await this.updateUser(phone, {
+        points: user.points - amount,
+        bankBalance: user.bankBalance + amount,
+      });
+      return { ok: true, user: updated ?? undefined };
+    });
+  }
+
+  async withdrawPoints(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    if (amount <= 0) return { ok: false, reason: 'Jumlah penarikan harus lebih dari 0.' };
+    return this.withUserLocks([phone], async () => {
+      const user = this.users.get(phone);
+      if (!user) return { ok: false, reason: 'Pengguna tidak ditemukan.' };
+      if (user.bankBalance < amount) return { ok: false, reason: 'Saldo Bank ATM tidak mencukupi.' };
+      const updated = await this.updateUser(phone, {
+        points: user.points + amount,
+        bankBalance: user.bankBalance - amount,
+      });
+      return { ok: true, user: updated ?? undefined };
+    });
+  }
+
+  async atomicPurchase(input: {
+    phone: string;
+    cost: number;
+    item?: { itemCode: string; quantity: number; rarity?: string };
+    limitDelta?: number;
+    premiumPatch?: { premium: boolean; vipTier: VipTier; premiumExpiredAt: string | null };
+  }): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    return this.withUserLocks([input.phone], async () => {
+      const user = this.users.get(input.phone);
+      if (!user) return { ok: false, reason: 'Pengguna tidak ditemukan.' };
+      if (user.points < input.cost) {
+        return { ok: false, reason: `Points tidak cukup (butuh ${input.cost}, saldo ${user.points}).` };
+      }
+      const nextInv = { ...user.inventory };
+      if (input.item) {
+        nextInv[input.item.itemCode] = (nextInv[input.item.itemCode] ?? 0) + input.item.quantity;
+      }
+      const updated = await this.updateUser(input.phone, {
+        points: user.points - input.cost,
+        limitRemaining: user.limitRemaining + (input.limitDelta ?? 0),
+        inventory: nextInv,
+        ...(input.premiumPatch ?? {}),
+      });
+      return { ok: true, user: updated ?? undefined };
+    });
+  }
+
+  async atomicSellItem(
+    phone: string,
+    itemCode: string,
+    quantity: number,
+    earnPoints: number,
+  ): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    return this.withUserLocks([phone], async () => {
+      const user = this.users.get(phone);
+      if (!user) return { ok: false, reason: 'Pengguna tidak ditemukan.' };
+      const owned = user.inventory[itemCode] ?? 0;
+      if (owned < quantity) {
+        return { ok: false, reason: `Jumlah ${itemCode} tidak mencukupi (${owned} < ${quantity}).` };
+      }
+      const nextInv = { ...user.inventory, [itemCode]: owned - quantity };
+      if (nextInv[itemCode] === 0) delete nextInv[itemCode];
+      const updated = await this.updateUser(phone, {
+        points: user.points + earnPoints,
+        inventory: nextInv,
+      });
+      return { ok: true, user: updated ?? undefined };
+    });
+  }
+
+  async atomicSpendAndReward(input: {
+    phone: string;
+    cost: number;
+    rewardPoints: number;
+    expDelta: number;
+    item?: { itemCode: string; quantity: number; rarity?: string };
+  }): Promise<{ ok: boolean; reason?: string; user?: BotUserRecord }> {
+    return this.withUserLocks([input.phone], async () => {
+      const user = this.users.get(input.phone);
+      if (!user) return { ok: false, reason: 'Pengguna tidak ditemukan.' };
+      if (user.points < input.cost) {
+        return { ok: false, reason: `Saldo points tidak cukup (${user.points} < ${input.cost}).` };
+      }
+      const nextInv = { ...user.inventory };
+      if (input.item && input.item.quantity > 0) {
+        nextInv[input.item.itemCode] = (nextInv[input.item.itemCode] ?? 0) + input.item.quantity;
+      }
+      const updated = await this.updateUser(input.phone, {
+        points: user.points - input.cost + input.rewardPoints,
+        exp: user.exp + input.expDelta,
+        inventory: nextInv,
+      });
+      return { ok: true, user: updated ?? undefined };
+    });
+  }
+
+  async getUserInventory(phone: string): Promise<InventoryItemDto[]> {
+    const user = this.users.get(phone);
+    if (!user) return [];
+    const now = new Date().toISOString();
+    return Object.entries(user.inventory)
+      .filter(([, q]) => q > 0)
+      .map(([itemCode, quantity]) => ({
+        id: `${phone}:${itemCode}`,
+        userPhone: phone,
+        itemCode,
+        quantity,
+        rarity: inferItemRarity(itemCode),
+        updatedAt: now,
+      }));
+  }
+
+  async addInventoryItem(
+    phone: string,
+    itemCode: string,
+    quantity: number,
+    rarity?: string,
+  ): Promise<InventoryItemDto> {
+    const user = await this.getOrCreateUser(phone);
+    const nextQty = Math.max(0, (user.inventory[itemCode] ?? 0) + quantity);
+    const nextInv = { ...user.inventory, [itemCode]: nextQty };
+    if (nextQty === 0) delete nextInv[itemCode];
+    await this.updateUser(phone, { inventory: nextInv });
+    return {
+      id: `${phone}:${itemCode}`,
+      userPhone: phone,
+      itemCode,
+      quantity: nextQty,
+      rarity: rarity ?? inferItemRarity(itemCode),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async getUserPet(phone: string): Promise<UserPetDto | null> {
+    const pet = this.pets.get(phone);
+    return pet ? { ...pet } : null;
+  }
+
+  async upsertUserPet(input: {
+    userPhone: string;
+    petType: string;
+    name: string;
+    bonusType: string;
+    expDelta?: number;
+    level?: number;
+  }): Promise<UserPetDto> {
+    const current = this.pets.get(input.userPhone);
+    const nextExp = (current?.exp ?? 0) + (input.expDelta ?? 0);
+    const nextLevel = input.level ?? Math.max(1, Math.floor(nextExp / 100) + 1);
+    const pet: UserPetDto = {
+      id: current?.id ?? crypto.randomUUID(),
+      userPhone: input.userPhone,
+      petType: input.petType,
+      name: input.name,
+      level: nextLevel,
+      exp: nextExp,
+      bonusType: input.bonusType,
+    };
+    this.pets.set(input.userPhone, pet);
+    return { ...pet };
+  }
+
+  async listGuilds(): Promise<GuildSummaryDto[]> {
+    return Array.from(this.guilds.values()).map(({ leaderPhone, memberPhones, ...rest }) => ({
+      ...rest,
+      leaderPhoneMasked: maskPhoneNumber(leaderPhone),
+      memberCount: memberPhones.size,
+    }));
+  }
+
+  async getGuildById(id: string): Promise<GuildSummaryDto | null> {
+    const g = this.guilds.get(id);
+    if (!g) return null;
+    const { leaderPhone, memberPhones, ...rest } = g;
+    return {
+      ...rest,
+      leaderPhoneMasked: maskPhoneNumber(leaderPhone),
+      memberCount: memberPhones.size,
+    };
+  }
+
+  async createGuild(
+    leaderPhone: string,
+    name: string,
+    tag: string,
+  ): Promise<{ ok: boolean; reason?: string; guild?: GuildSummaryDto }> {
+    const cleanName = name.trim();
+    const cleanTag = tag.trim().toUpperCase();
+    for (const g of this.guilds.values()) {
+      if (g.name.toLowerCase() === cleanName.toLowerCase() || g.tag === cleanTag) {
+        return { ok: false, reason: 'Nama atau Tag Guild sudah digunakan.' };
+      }
+    }
+    const id = crypto.randomUUID().slice(0, 10);
+    const created = {
+      id,
+      name: cleanName,
+      tag: cleanTag,
+      leaderPhone,
+      leaderPhoneMasked: maskPhoneNumber(leaderPhone),
+      level: 1,
+      treasury: 0,
+      memberCount: 1,
+      memberPhones: new Set([leaderPhone]),
+      createdAt: new Date().toISOString(),
+    };
+    this.guilds.set(id, created);
+    await this.updateUser(leaderPhone, { guildId: id });
+    return { ok: true, guild: await this.getGuildById(id) ?? undefined };
+  }
+
+  async joinGuild(
+    phone: string,
+    tagOrName: string,
+  ): Promise<{ ok: boolean; reason?: string; guild?: GuildSummaryDto }> {
+    const q = tagOrName.trim().toLowerCase();
+    const found = Array.from(this.guilds.values()).find(
+      (g) => g.tag.toLowerCase() === q || g.name.toLowerCase() === q,
+    );
+    if (!found) return { ok: false, reason: 'Guild tidak ditemukan.' };
+    for (const g of this.guilds.values()) g.memberPhones.delete(phone);
+    found.memberPhones.add(phone);
+    await this.updateUser(phone, { guildId: found.id });
+    return { ok: true, guild: await this.getGuildById(found.id) ?? undefined };
+  }
+
+  async leaveGuild(phone: string): Promise<{ ok: boolean; reason?: string }> {
+    const user = this.users.get(phone);
+    if (!user?.guildId) return { ok: false, reason: 'Kamu belum bergabung di guild mana pun.' };
+    const guild = this.guilds.get(user.guildId);
+    guild?.memberPhones.delete(phone);
+    await this.updateUser(phone, { guildId: null });
+    return { ok: true };
+  }
+
+  async depositGuildTreasury(
+    phone: string,
+    amount: number,
+  ): Promise<{ ok: boolean; reason?: string; treasury?: number; guildTag?: string }> {
+    if (amount <= 0) return { ok: false, reason: 'Jumlah donasi harus lebih dari 0.' };
+    return this.withUserLocks([phone], async () => {
+      const user = this.users.get(phone);
+      if (!user?.guildId) return { ok: false, reason: 'Kamu belum tergabung di Guild.' };
+      const guild = this.guilds.get(user.guildId);
+      if (!guild) return { ok: false, reason: 'Guild tidak ditemukan.' };
+      if (user.points < amount) return { ok: false, reason: 'Saldo points tidak mencukupi.' };
+      await this.updateUser(phone, { points: user.points - amount });
+      guild.treasury += amount;
+      guild.level = Math.max(guild.level, Math.floor(guild.treasury / 5000) + 1);
+      return { ok: true, treasury: guild.treasury, guildTag: guild.tag };
+    });
+  }
+
+  async createConfessTicket(input: {
+    senderPhone: string;
+    targetPhone: string;
+    message: string;
+    mediaPath?: string | null;
+  }): Promise<ConfessTicketDto> {
+    const ticket: ConfessTicketDto = {
+      id: crypto.randomUUID(),
+      senderPhone: input.senderPhone,
+      targetPhone: input.targetPhone,
+      message: input.message,
+      mediaPath: input.mediaPath ?? null,
+      status: 'DELIVERED',
+      createdAt: new Date().toISOString(),
+    };
+    this.confessTickets.unshift(ticket);
+    if (this.confessTickets.length > 500) this.confessTickets.length = 500;
+    return ticket;
+  }
+
+  async findLatestConfessForTarget(targetPhone: string): Promise<ConfessTicketDto | null> {
+    return this.confessTickets.find((t) => t.targetPhone === targetPhone) ?? null;
+  }
+
+  async listConfessTickets(limit = 50): Promise<ConfessTicketDto[]> {
+    return this.confessTickets.slice(0, limit);
+  }
+
+  async getRpgOverview(
+    queues: RpgDashboardOverviewDto['queues'],
+  ): Promise<RpgDashboardOverviewDto> {
+    const users = await this.listUsers();
+    const guilds = await this.listGuilds();
+    const guildMap = new Map(guilds.map((g) => [g.id, g.tag]));
+
+    const sortedWealth = [...users]
+      .filter((u) => !u.hideLeaderboard)
+      .sort((a, b) => b.points + b.bankBalance - (a.points + a.bankBalance))
+      .slice(0, 20);
+
+    const leaderboard = sortedWealth.map((u, idx) => ({
+      rank: idx + 1,
+      pushName: u.pushName,
+      phoneMasked: maskPhoneNumber(u.phone),
+      vipTier: u.vipTier,
+      level: u.level,
+      exp: u.exp,
+      walletPoints: u.points,
+      bankBalance: u.bankBalance,
+      totalWealth: u.points + u.bankBalance,
+      petName: this.pets.get(u.phone)?.name ?? null,
+      guildTag: u.guildId ? (guildMap.get(u.guildId) ?? null) : null,
+    }));
+
+    const rarityCounts: Record<string, number> = { COMMON: 0, UNCOMMON: 0, RARE: 0, EPIC: 0, LEGENDARY: 0 };
+    const itemTotals = new Map<string, { totalQuantity: number; rarity: string }>();
+    let totalInventoryUnits = 0;
+
+    for (const u of users) {
+      for (const [code, qty] of Object.entries(u.inventory)) {
+        if (qty <= 0) continue;
+        const rarity = inferItemRarity(code);
+        totalInventoryUnits += qty;
+        rarityCounts[rarity] = (rarityCounts[rarity] ?? 0) + qty;
+        const prev = itemTotals.get(code) ?? { totalQuantity: 0, rarity };
+        itemTotals.set(code, { totalQuantity: prev.totalQuantity + qty, rarity });
+      }
+    }
+
+    const topItems = Array.from(itemTotals.entries())
+      .map(([itemCode, v]) => ({ itemCode, ...v }))
+      .sort((a, b) => b.totalQuantity - a.totalQuantity)
+      .slice(0, 10);
+
+    return {
+      leaderboard,
+      guilds,
+      economyStats: {
+        totalGuilds: guilds.length,
+        totalPets: this.pets.size,
+        totalInventoryUnits,
+        totalConfessTickets: this.confessTickets.length,
+        rarityCounts,
+        topItems,
+      },
+      queues,
+    };
   }
 
   async createRedeemCode(input: {
@@ -549,6 +973,7 @@ export class MemoryBotStore implements BotStore {
       points: user.points + record.rewardPoints,
       limitRemaining: user.limitRemaining + record.rewardLimit,
       premium: record.rewardPremiumDays > 0 ? true : user.premium,
+      ...(record.rewardPremiumDays > 0 && user.vipTier === 'FREE' ? { vipTier: 'PRO' as const } : {}),
       premiumExpiredAt:
         record.rewardPremiumDays > 0
           ? new Date(Date.now() + record.rewardPremiumDays * 86_400_000).toISOString()

@@ -124,7 +124,7 @@ export function AdminRequiredCard({ sectionName }: { sectionName: string }) {
         <CardTitle className="text-lg">Halaman {sectionName} Terkunci</CardTitle>
         <CardDescription>
           Demi keamanan akun WhatsApp dan data pengguna owner, bagian ini hanya dapat diakses oleh
-          Admin. Pengunjung tetap bebas menjelajahi katalog 301 command atau membuat bot WhatsApp
+          Admin. Pengunjung tetap bebas menjelajahi katalog command atau membuat bot WhatsApp
           sendiri.
         </CardDescription>
       </CardHeader>
@@ -146,7 +146,7 @@ export function AdminRequiredCard({ sectionName }: { sectionName: string }) {
             <Link to="/bots">Buat Bot WA Sendiri</Link>
           </Button>
           <Button asChild variant="outline">
-            <Link to="/commands">Lihat Katalog 301 Command</Link>
+            <Link to="/commands">Lihat Katalog Command</Link>
           </Button>
         </div>
       </CardContent>

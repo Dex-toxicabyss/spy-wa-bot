@@ -63,6 +63,8 @@ export function resolveAuthSession(
     multiBotEnabled: env.MULTI_BOT_ENABLED,
     maxUserBots: env.MAX_USER_BOTS,
     activeUserBots,
+    freeMaxBotsPerUser: env.FREE_MAX_BOTS_PER_USER,
+    premiumMaxBotsPerUser: env.PREMIUM_MAX_BOTS_PER_USER,
   };
 }
 

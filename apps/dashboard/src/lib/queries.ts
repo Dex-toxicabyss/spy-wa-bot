@@ -16,6 +16,7 @@ import { type CommandsResponse, spyApi } from './api';
 export const queryKeys = {
   authSession: ['auth-session'] as const,
   overview: ['overview'] as const,
+  rpgOverview: ['rpg-overview'] as const,
   commands: ['commands'] as const,
   menuPreview: ['menu-preview'] as const,
   users: ['users'] as const,
@@ -40,6 +41,15 @@ export function useOverviewQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.overview,
     queryFn: spyApi.getOverview,
+    enabled,
+    refetchInterval: enabled ? 10_000 : false,
+  });
+}
+
+export function useRpgOverviewQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.rpgOverview,
+    queryFn: spyApi.getRpgOverview,
     enabled,
     refetchInterval: enabled ? 10_000 : false,
   });

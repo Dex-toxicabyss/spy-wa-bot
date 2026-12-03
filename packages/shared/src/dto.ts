@@ -4,6 +4,9 @@ import { CommandCategorySchema } from './categories.js';
 export const BotModeSchema = z.enum(['public', 'self', 'onlypremium']);
 export type BotMode = z.infer<typeof BotModeSchema>;
 
+export const VipTierSchema = z.enum(['FREE', 'PRO', 'ULTIMATE']);
+export type VipTier = z.infer<typeof VipTierSchema>;
+
 export const BotConfigSchema = z.object({
   id: z.string().default('default'),
   botName: z.string().min(1).max(40).default('SPY'),
@@ -29,15 +32,22 @@ export const BotUserSchema = z.object({
   pushName: z.string(),
   registered: z.boolean(),
   premium: z.boolean(),
+  vipTier: VipTierSchema.default('FREE'),
   premiumExpiredAt: z.string().nullable().optional(),
   banned: z.boolean(),
   banReason: z.string().nullable().optional(),
   hideLeaderboard: z.boolean().default(false),
+  confessBlocked: z.boolean().default(false),
   gender: z.enum(['male', 'female', 'any']).default('any'),
   level: z.number().int().min(1),
   exp: z.number().int().min(0),
   points: z.number().int().min(0),
   bankBalance: z.number().int().min(0),
+  energy: z.number().int().min(0).default(100),
+  maxEnergy: z.number().int().min(1).default(100),
+  lastEnergyAt: z.string().optional(),
+  lastWorkAt: z.string().nullable().optional(),
+  guildId: z.string().nullable().optional(),
   limitRemaining: z.number().int().min(0),
   commandCount: z.number().int().min(0),
   lastActiveAt: z.string(),
@@ -48,9 +58,12 @@ export type BotUserDto = z.infer<typeof BotUserSchema>;
 export const UpdateBotUserSchema = z.object({
   pushName: z.string().min(1).max(64).optional(),
   premium: z.boolean().optional(),
+  vipTier: VipTierSchema.optional(),
+  premiumExpiredAt: z.string().nullable().optional(),
   banned: z.boolean().optional(),
   banReason: z.string().max(200).nullable().optional(),
   hideLeaderboard: z.boolean().optional(),
+  confessBlocked: z.boolean().optional(),
   gender: z.enum(['male', 'female', 'any']).optional(),
   pointsDelta: z.number().int().min(-10000000).max(10000000).optional(),
   points: z.number().int().min(0).optional(),
@@ -232,6 +245,8 @@ export interface AuthSessionDto {
   multiBotEnabled: boolean;
   maxUserBots: number;
   activeUserBots: number;
+  freeMaxBotsPerUser: number;
+  premiumMaxBotsPerUser: number;
 }
 
 export const CreateHostedBotSchema = z.object({
@@ -287,6 +302,84 @@ export interface HostedBotDetailDto extends HostedBotPublicDto {
   ownerPhone: string;
   baileysStatus: BaileysStatusDto;
   recentLogs: MessageLogDto[];
+}
+
+export interface InventoryItemDto {
+  id: string;
+  userPhone: string;
+  itemCode: string;
+  quantity: number;
+  rarity: string;
+  updatedAt: string;
+}
+
+export interface UserPetDto {
+  id: string;
+  userPhone: string;
+  petType: string;
+  name: string;
+  level: number;
+  exp: number;
+  bonusType: string;
+}
+
+export interface GuildSummaryDto {
+  id: string;
+  name: string;
+  tag: string;
+  leaderPhoneMasked: string;
+  level: number;
+  treasury: number;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface ConfessTicketDto {
+  id: string;
+  senderPhone: string;
+  targetPhone: string;
+  message: string;
+  mediaPath: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface QueueCounterDto {
+  mode: 'bullmq' | 'in-process';
+  waiting: number;
+  active: number;
+  completed: number;
+  failed: number;
+}
+
+export interface RpgDashboardOverviewDto {
+  leaderboard: Array<{
+    rank: number;
+    pushName: string;
+    phoneMasked: string;
+    vipTier: VipTier;
+    level: number;
+    exp: number;
+    walletPoints: number;
+    bankBalance: number;
+    totalWealth: number;
+    petName: string | null;
+    guildTag: string | null;
+  }>;
+  guilds: GuildSummaryDto[];
+  economyStats: {
+    totalGuilds: number;
+    totalPets: number;
+    totalInventoryUnits: number;
+    totalConfessTickets: number;
+    rarityCounts: Record<string, number>;
+    topItems: Array<{ itemCode: string; totalQuantity: number; rarity: string }>;
+  };
+  queues: {
+    mediaQueue: QueueStatsDto;
+    downloadQueue: QueueCounterDto;
+    makerQueue: QueueCounterDto;
+  };
 }
 
 export const MetaWebhookPayloadSchema = z.object({

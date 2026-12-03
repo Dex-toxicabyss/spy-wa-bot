@@ -49,7 +49,7 @@ export function BaileysLinkerCard() {
             WhatsApp Web (Baileys) Multi-Device Link
           </CardTitle>
           <CardDescription>
-            Link your WhatsApp account directly via QR scan or 8-digit pairing code (unlocks all 301
+            Link your WhatsApp account directly via QR scan or 8-digit pairing code (unlocks all
             commands including Group moderation)
           </CardDescription>
         </div>

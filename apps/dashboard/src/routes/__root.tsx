@@ -15,6 +15,7 @@ import {
   Settings,
   Smartphone,
   TerminalSquare,
+  Trophy,
   Unlock,
   Users,
 } from 'lucide-react';
@@ -43,7 +44,8 @@ import { useUiStore } from '@/store/ui-store';
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, adminOnly: false },
   { to: '/bots', label: 'Create Your Bot', icon: Smartphone, adminOnly: false },
-  { to: '/commands', label: '301 Commands', icon: TerminalSquare, adminOnly: false },
+  { to: '/commands', label: 'Commands', icon: TerminalSquare, adminOnly: false },
+  { to: '/rpg', label: 'RPG & Queues', icon: Trophy, adminOnly: false },
   { to: '/users', label: 'Users & Economy', icon: Users, adminOnly: true },
   { to: '/logs', label: 'Webhook Logs', icon: ScrollText, adminOnly: true },
   { to: '/simulator', label: 'Cloud Simulator', icon: MessageSquareCode, adminOnly: true },
@@ -140,10 +142,11 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           ) : (
             <div className="space-y-1 text-[11px] text-muted-foreground">
               <p>
-                Mode publik aktif. Pengunjung hanya bisa lihat 301 command & buat bot WA sendiri.
+                Mode publik aktif. Pengunjung bisa jelajahi katalog command, leaderboard RPG, & buat
+                bot WA sendiri.
               </p>
               <p className="font-mono text-foreground">
-                Hosted Slots: {auth?.activeUserBots ?? 0}/{auth?.maxUserBots ?? 5}
+                Hosted Slots: {auth?.activeUserBots ?? 0}/{auth?.maxUserBots ?? 20}
               </p>
             </div>
           )}
@@ -231,7 +234,7 @@ function RootLayout() {
                 </span>
                 <span className="hidden sm:inline">•</span>
                 <span className="font-mono tabular-nums text-foreground">
-                  {overview?.metrics.enabledCommands ?? commandsData?.total ?? 301} commands
+                  {overview?.metrics.enabledCommands ?? commandsData?.total ?? 469} commands
                 </span>
               </div>
             </div>
@@ -273,7 +276,7 @@ function RootLayout() {
       </div>
 
       <CommandDialog open={paletteOpen} onOpenChange={setPaletteOpen}>
-        <CommandInput placeholder="Search navigation or any of the 301 commands..." />
+        <CommandInput placeholder="Search navigation or any command..." />
         <CommandList>
           <CommandEmpty>No matching route or command found.</CommandEmpty>
           <CommandGroup heading="Pages">

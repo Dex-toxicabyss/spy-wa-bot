@@ -39,7 +39,9 @@ const EnvSchema = z.object({
     .string()
     .optional()
     .transform((v) => v !== 'false'),
-  MAX_USER_BOTS: z.coerce.number().int().min(0).max(50).default(5),
+  MAX_USER_BOTS: z.coerce.number().int().min(0).max(50).default(20),
+  FREE_MAX_BOTS_PER_USER: z.coerce.number().int().min(0).max(20).default(3),
+  PREMIUM_MAX_BOTS_PER_USER: z.coerce.number().int().min(1).max(50).default(10),
   GEMINI_API_KEY: z.string().default(''),
 });
 

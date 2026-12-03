@@ -71,8 +71,9 @@ function PublicShowcaseHome() {
               SPY WhatsApp Bot Platform
             </CardTitle>
             <CardDescription className="max-w-2xl">
-              Jelajahi 301 command WhatsApp siap pakai atau buat bot WhatsApp milikmu sendiri
-              langsung dari browser via QR Code & Pairing Code tanpa mengganggu akun admin utama.
+              Jelajahi {commandsData?.total ?? 469} command WhatsApp siap pakai atau buat bot
+              WhatsApp milikmu sendiri langsung dari browser via QR Code & Pairing Code tanpa
+              mengganggu akun admin utama.
             </CardDescription>
           </div>
 
@@ -80,7 +81,7 @@ function PublicShowcaseHome() {
             <Button asChild size="sm" variant="outline" className="gap-1.5">
               <Link to="/commands">
                 <TerminalSquare className="size-4" />
-                Lihat {commandsData?.total ?? 301} Commands
+                Lihat {commandsData?.total ?? 469} Commands
               </Link>
             </Button>
             {auth?.authRequired ? (
@@ -104,11 +105,11 @@ function PublicShowcaseHome() {
               Total Showcase Commands
             </div>
             <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {commandsData?.total ?? 301}
+              {commandsData?.total ?? 469}
             </div>
             <p className="text-[11px] text-muted-foreground">
-              {commandsData?.cloudApiSupported ?? 260} Cloud API • {commandsData?.baileysOnly ?? 41}{' '}
-              Baileys Group/Owner
+              {commandsData?.cloudApiSupported ?? 327} Cloud API •{' '}
+              {commandsData?.baileysOnly ?? 142} Baileys Group/Owner
             </p>
           </div>
 
@@ -189,7 +190,7 @@ function AdminOverviewContent() {
 
   const kpis = [
     {
-      label: '301-Command Registry',
+      label: 'Command Registry',
       value: `${metrics.enabledCommands}/${metrics.totalCommands}`,
       sub: `${metrics.cloudApiSupportedCount} Cloud API • ${metrics.baileysOnlyCount} Baileys-only`,
       icon: Terminal,
@@ -234,7 +235,7 @@ function AdminOverviewContent() {
             <Link to="/bots">Hosted User Bots</Link>
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link to="/commands">Inspect 301 Commands</Link>
+            <Link to="/commands">Inspect Commands</Link>
           </Button>
           <Button asChild size="sm" className="gap-1.5">
             <Link to="/simulator">
