@@ -336,7 +336,11 @@ export class BaileysAdapter implements MessagingAdapter {
       sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (this.connectionGeneration !== generation) return;
         for (const msg of messages) {
-          await this.handleUpsertMessage(sock, msg, type).catch(() => {});
+          await this.handleUpsertMessage(sock, msg, type).catch((err) => {
+            if (process.env.NODE_ENV !== 'test') {
+              console.error(`[SPY:Baileys] upsert error (${this.namespace}):`, err);
+            }
+          });
         }
       });
 
@@ -346,6 +350,19 @@ export class BaileysAdapter implements MessagingAdapter {
           const chatId = u.key.remoteJid;
           const targetMsgId = u.key.id;
           if (!chatId || !targetMsgId) continue;
+
+          const editedPayload =
+            u.update.message?.editedMessage?.message ??
+            u.update.message?.protocolMessage?.editedMessage ??
+            null;
+          if (editedPayload && chatId.endsWith('@g.us')) {
+            await this.handleEdit(sock, chatId, targetMsgId, editedPayload).catch((err) => {
+              if (process.env.NODE_ENV !== 'test') {
+                console.error(`[SPY:Baileys] update edit error (${this.namespace}):`, err);
+              }
+            });
+          }
+
           const stub = u.update.messageStubType;
           const isAdminRevoke = stub === WAMessageStubType.ADMIN_REVOKE;
           const stubRevoked =
@@ -373,7 +390,11 @@ export class BaileysAdapter implements MessagingAdapter {
               actorJid,
               isAdminRevoke,
               actorAltJid,
-            ).catch(() => {});
+            ).catch((err) => {
+              if (process.env.NODE_ENV !== 'test') {
+                console.error(`[SPY:Baileys] update revoke error (${this.namespace}):`, err);
+              }
+            });
           }
         }
       });
@@ -506,11 +527,59 @@ export class BaileysAdapter implements MessagingAdapter {
       return;
     }
 
-    const sent = await sock.sendMessage(destJid, {
-      text: header || `🗑️ *ANTI-DELETE*: Pesan ditarik oleh @${cached.senderPhone}.`,
-      mentions,
-    });
-    this.trackSentId(sent?.key.id);
+    const sendWithFallback = async (
+      content: Parameters<WASocket['sendMessage']>[1],
+      retryWithoutMentions?: Parameters<WASocket['sendMessage']>[1],
+    ) => {
+      try {
+        const sent = await sock.sendMessage(destJid, content);
+        this.trackSentId(sent?.key.id);
+      } catch (err) {
+        if (retryWithoutMentions) {
+          const sent = await sock.sendMessage(destJid, retryWithoutMentions);
+          this.trackSentId(sent?.key.id);
+          return;
+        }
+        throw err;
+      }
+    };
+
+    const textMsg = header || `🗑️ *ANTI-DELETE*: Pesan ditarik oleh @${cached.senderPhone}.`;
+    await sendWithFallback(
+      { text: textMsg, mentions },
+      mentions.length ? { text: textMsg } : undefined,
+    );
+  }
+
+  private async handleEdit(
+    sock: WASocket,
+    chatId: string,
+    targetId: string,
+    editedPayload: proto.IMessage,
+  ): Promise<void> {
+    if (!this.automation || !chatId.endsWith('@g.us')) return;
+    const grp = await this.automation.getGroupState(this.namespace, chatId);
+    if (!grp.antiedit) return;
+
+    const oldCached = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
+    const resolvedPayload = editedPayload.protocolMessage?.editedMessage ?? editedPayload;
+    const newText = extractTextFromWAMessage(resolvedPayload);
+
+    if (!oldCached) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.info(`[SPY:AntiEdit] Edit miss (${this.namespace}): chat=${chatId} targetId=${targetId}`);
+      }
+      return;
+    }
+
+    if (oldCached.text && newText && oldCached.text !== newText) {
+      const sent = await sock.sendMessage(chatId, {
+        text: `✏️ *ANTI-EDIT GRUP*\n• Pengirim: @${oldCached.senderPhone}\n• Pesan Asli: "${oldCached.text}"\n• Diedit Menjadi: "${newText}"`,
+        mentions: [oldCached.senderJid],
+      });
+      this.trackSentId(sent?.key.id);
+      this.automation.cacheMessage(this.namespace, { ...oldCached, text: newText });
+    }
   }
 
   private async handleRevoke(
@@ -791,24 +860,17 @@ export class BaileysAdapter implements MessagingAdapter {
 
     // 2. Detect Message Edit (protocolMessage.type === 14 or editedMessage)
     const editedPayload =
-      protoMsg?.type === 14 ? protoMsg.editedMessage : rawMsgContent.editedMessage?.message;
-    const editedTargetId = protoMsg?.type === 14 ? protoMsg.key?.id : msg.key.id;
+      protoMsg?.type === 14
+        ? protoMsg.editedMessage
+        : (rawMsgContent.editedMessage?.message ?? unwrapped?.editedMessage?.message);
+    const editedTargetId =
+      protoMsg?.type === 14
+        ? protoMsg.key?.id
+        : (rawMsgContent.editedMessage?.message?.protocolMessage?.key?.id ?? msg.key.id);
     const isGroup = remoteJid.endsWith('@g.us');
     if (editedPayload && editedTargetId && this.automation && isGroup) {
-      const grp = await this.automation.getGroupState(this.namespace, remoteJid);
-      if (grp.antiedit) {
-        const oldCached = this.automation.getCachedMessage(this.namespace, remoteJid, editedTargetId);
-        const newText = extractTextFromWAMessage(editedPayload);
-        if (oldCached && oldCached.text && newText && oldCached.text !== newText) {
-          const sent = await sock.sendMessage(remoteJid, {
-            text: `✏️ *ANTI-EDIT GRUP*\n• Pengirim: @${oldCached.senderPhone}\n• Pesan Asli: "${oldCached.text}"\n• Diedit Menjadi: "${newText}"`,
-            mentions: [oldCached.senderJid],
-          });
-          this.trackSentId(sent?.key.id);
-          oldCached.text = newText;
-        }
-      }
-      if (protoMsg) return;
+      await this.handleEdit(sock, remoteJid, editedTargetId, editedPayload);
+      if (protoMsg || rawMsgContent.editedMessage) return;
     }
 
     const shouldCacheRecentAppend = upsertType === 'append' && this.isRecentForSelfCache(msg);

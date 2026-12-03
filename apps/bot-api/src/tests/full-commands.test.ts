@@ -1105,5 +1105,75 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           !c[1].text.includes('Dihapus oleh Admin'),
       ),
     ).toBe(true);
+
+    // 9. !antiedit on detects edits via protocolMessage.type=14 & editedMessage without duplicate alerts
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antiedit on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    expect((await automation.getGroupState('main', gid)).antiedit).toBe(true);
+
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'edit_msg_1', fromMe: false, participant: memberJid },
+        pushName: 'Member Biasa',
+        message: { conversation: 'harga awal 100k' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'edit_ev_1', fromMe: false, participant: memberJid },
+        message: {
+          editedMessage: {
+            message: {
+              protocolMessage: {
+                key: { remoteJid: gid, id: 'edit_msg_1', fromMe: false },
+                type: 14,
+                editedMessage: { conversation: 'harga jadi 250k' },
+              },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+    const editAlerts1 = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('ANTI-EDIT GRUP') &&
+        c[1].text.includes('harga awal 100k') &&
+        c[1].text.includes('harga jadi 250k'),
+    );
+    expect(editAlerts1.length).toBe(1);
+
+    // Duplicate delivery with same text does not re-emit; second edit updates diff cleanly
+    const internalEdit = adapter as unknown as {
+      handleEdit: (sock: WASocket, chatId: string, targetId: string, payload: unknown) => Promise<void>;
+    };
+    await internalEdit.handleEdit(socket, gid, 'edit_msg_1', { conversation: 'harga jadi 250k' });
+    expect(
+      sendMessage.mock.calls.filter(
+        (c) => c[0] === gid && typeof c[1]?.text === 'string' && c[1].text.includes('ANTI-EDIT GRUP'),
+      ).length,
+    ).toBe(1);
+
+    await internalEdit.handleEdit(socket, gid, 'edit_msg_1', { conversation: 'gratis aja' });
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('harga jadi 250k') &&
+          c[1].text.includes('gratis aja'),
+      ),
+    ).toBe(true);
   });
 });
