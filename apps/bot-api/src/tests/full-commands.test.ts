@@ -1573,4 +1573,132 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       ),
     ).toBe(true);
   });
+
+  it('enforces antispam warn -> kick across @lid/@s.whatsapp.net fallback and reports 403 when bot is not admin', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+
+    const { socket, sendMessage, groupParticipantsUpdate } = createMockSocket();
+    (socket.groupMetadata as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: '120363000111@g.us',
+      subject: 'Test Group SPY',
+      participants: [
+        { id: '6281234567890@s.whatsapp.net', admin: 'superadmin' },
+        { id: '999888777@lid', phoneNumber: '6287711223344@s.whatsapp.net', admin: 'admin' },
+        { id: '5544332211@lid', phoneNumber: '6285711223344@s.whatsapp.net', admin: null },
+      ],
+    });
+
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const owner = '6281234567890';
+    const gid = '120363000111@g.us';
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antispam on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+    };
+
+    // 1. LID-based Group Admin spamming 8 messages must remain exempt
+    for (let i = 1; i <= 8; i++) {
+      await internal.handleUpsertMessage(
+        socket,
+        {
+          key: {
+            remoteJid: gid,
+            id: `adm_spam_${i}`,
+            fromMe: false,
+            participant: '999888777@lid',
+            participantAlt: '6287711223344@s.whatsapp.net',
+          },
+          pushName: 'Admin LID',
+          message: { conversation: `spam admin ${i}` },
+        },
+        'notify',
+      );
+    }
+    expect(groupParticipantsUpdate).not.toHaveBeenCalled();
+
+    // 2. Non-admin member: 404 on first @lid JID retries phone JID and kicks cleanly on 8th message (Warn 3/3)
+    groupParticipantsUpdate
+      .mockResolvedValueOnce([{ status: '404', jid: '5544332211@lid' }])
+      .mockResolvedValueOnce([{ status: '200', jid: '6285711223344@s.whatsapp.net' }]);
+
+    for (let i = 1; i <= 8; i++) {
+      await internal.handleUpsertMessage(
+        socket,
+        {
+          key: {
+            remoteJid: gid,
+            id: `mem_spam_${i}`,
+            fromMe: false,
+            participant: '5544332211@lid',
+            participantAlt: '6285711223344@s.whatsapp.net',
+          },
+          pushName: 'Member Spammer',
+          message: { conversation: `spam member ${i}` },
+        },
+        'notify',
+      );
+    }
+
+    expect(groupParticipantsUpdate).toHaveBeenCalledWith(gid, ['5544332211@lid'], 'remove');
+    expect(groupParticipantsUpdate).toHaveBeenCalledWith(gid, ['6285711223344@s.whatsapp.net'], 'remove');
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('dikeluarkan') &&
+          c[1].text.includes('Warn 3/3'),
+      ),
+    ).toBe(true);
+
+    // 3. When bot lacks group admin (WhatsApp returns status 403), report failure honestly instead of false kick message
+    groupParticipantsUpdate.mockResolvedValue([{ status: '403', jid: '5544332211@lid' }]);
+    for (let i = 9; i <= 11; i++) {
+      await internal.handleUpsertMessage(
+        socket,
+        {
+          key: {
+            remoteJid: gid,
+            id: `mem_spam_${i}`,
+            fromMe: false,
+            participant: '5544332211@lid',
+            participantAlt: '6285711223344@s.whatsapp.net',
+          },
+          pushName: 'Member Spammer',
+          message: { conversation: `spam fail403 ${i}` },
+        },
+        'notify',
+      );
+    }
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('gagal kick') &&
+          c[1].text.includes('403'),
+      ),
+    ).toBe(true);
+  });
 });

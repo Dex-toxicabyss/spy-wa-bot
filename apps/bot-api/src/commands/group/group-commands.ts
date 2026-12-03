@@ -1,4 +1,6 @@
+import type { WASocket } from '@whiskeysockets/baileys';
 import { BaileysAutomationService, type GroupConfigState } from '../../services/baileys-automation-service.js';
+import { unwrapWaMessageContent } from '../../utils/wa-media.js';
 import type { CommandExecutionContext } from '../context.js';
 
 type GroupBooleanFlagKey = {
@@ -40,7 +42,7 @@ function parseToggle(arg: string | undefined, current: boolean): boolean {
 }
 
 function getQuotedContext(ctx: CommandExecutionContext) {
-  const m = ctx.rawMessage?.message;
+  const m = unwrapWaMessageContent(ctx.rawMessage?.message) ?? ctx.rawMessage?.message;
   return (
     m?.extendedTextMessage?.contextInfo ??
     m?.imageMessage?.contextInfo ??
@@ -53,6 +55,60 @@ function getQuotedContext(ctx: CommandExecutionContext) {
 
 function extractPhoneDigits(input: string): string {
   return input.replace(/@.*/, '').replace(/\D/g, '');
+}
+
+async function resolveParticipantCandidateJids(
+  sock: WASocket,
+  groupId: string,
+  targetDigits: string,
+  rawHintJid?: string | null,
+): Promise<string[]> {
+  const meta = await sock.groupMetadata(groupId).catch(() => null);
+  const matched = meta?.participants.find((p) => {
+    const candidates = [p.id, p.phoneNumber, p.lid].filter((x): x is string => Boolean(x));
+    return candidates.some(
+      (c) => (rawHintJid && c === rawHintJid) || extractPhoneDigits(c) === targetDigits,
+    );
+  });
+  return Array.from(
+    new Set(
+      [
+        matched?.id,
+        rawHintJid ?? undefined,
+        matched?.lid,
+        matched?.phoneNumber,
+        targetDigits ? `${targetDigits}@s.whatsapp.net` : undefined,
+      ].filter((j): j is string => Boolean(j?.includes('@'))),
+    ),
+  );
+}
+
+async function runGroupParticipantAction(
+  sock: WASocket,
+  groupId: string,
+  action: 'add' | 'remove' | 'promote' | 'demote',
+  targetDigits: string,
+  rawHintJid?: string | null,
+): Promise<{ ok: boolean; reason?: string }> {
+  const candidates = await resolveParticipantCandidateJids(sock, groupId, targetDigits, rawHintJid);
+  let lastReason = 'target JID tidak ditemukan';
+  for (const jid of candidates) {
+    try {
+      const res = await sock.groupParticipantsUpdate(groupId, [jid], action);
+      const firstStatus =
+        Array.isArray(res) && res[0] && 'status' in res[0] && res[0].status
+          ? String(res[0].status)
+          : '200';
+      if (firstStatus === '200') return { ok: true };
+      if (firstStatus === '403' || firstStatus === '401') {
+        return { ok: false, reason: `bot belum menjadi Admin Grup (${firstStatus})` };
+      }
+      lastReason = `status ${firstStatus}`;
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'gagal request ke WhatsApp';
+    }
+  }
+  return { ok: false, reason: lastReason };
 }
 
 export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Promise<string> {
@@ -206,26 +262,38 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   }
 
   if (name === 'kick' || name === 'add' || name === 'promote' || name === 'demote') {
-    const targetDigits = extractPhoneDigits(args[0] || '');
+    const quotedCtx = getQuotedContext(ctx);
+    const hintJid = quotedCtx?.mentionedJid?.[0] ?? quotedCtx?.participant ?? null;
+    const targetDigits = extractPhoneDigits(args[0] || hintJid || '');
     if (targetDigits.length < 7) {
-      const msg = `Gunakan: *${prefix}${name} 628xxxxxxxxxx*`;
+      const msg = `Gunakan: *${prefix}${name} 628xxxxxxxxxx* (atau reply/@mention target)`;
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const action = name === 'kick' ? 'remove' : name;
-    await baileysSocket.groupParticipantsUpdate(
+    const result = await runGroupParticipantAction(
+      baileysSocket,
       targetJid,
-      [`${targetDigits}@s.whatsapp.net`],
       action,
+      targetDigits,
+      hintJid,
     );
-    const msg = `✅ Aksi grup *${name}* berhasil dijalankan untuk ${targetDigits}.`;
+    const msg = result.ok
+      ? `✅ Aksi grup *${name}* berhasil dijalankan untuk ${targetDigits}.`
+      : `⚠️ Aksi grup *${name}* untuk ${targetDigits} gagal (${result.reason}).`;
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'kickme') {
     await adapter.sendText(targetJid, `👋 Mengeluarkan @${senderPhone} sesuai permintaan.`);
-    await baileysSocket.groupParticipantsUpdate(targetJid, [`${senderPhone}@s.whatsapp.net`], 'remove');
+    await runGroupParticipantAction(
+      baileysSocket,
+      targetJid,
+      'remove',
+      senderPhone,
+      ctx.rawMessage?.key.participant ?? null,
+    );
     return `kickme untuk ${senderPhone}`;
   }
 
@@ -335,7 +403,9 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       await adapter.sendText(targetJid, msg);
       return msg;
     }
-    const target = extractPhoneDigits(args[0] || getQuotedContext(ctx)?.participant || '');
+    const quotedCtx = getQuotedContext(ctx);
+    const hintJid = quotedCtx?.mentionedJid?.[0] ?? quotedCtx?.participant ?? null;
+    const target = extractPhoneDigits(args[0] || hintJid || '');
     if (target.length < 7) {
       const msg = `Gunakan: *${prefix}${name} @user*`;
       await adapter.sendText(targetJid, msg);
@@ -354,10 +424,16 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     if (next >= grp.maxWarn) {
       grp.warnings[target] = 0;
       await automation.persistState(ns);
-      await baileysSocket
-        .groupParticipantsUpdate(targetJid, [`${target}@s.whatsapp.net`], 'remove')
-        .catch(() => {});
-      const msg = `🚫 @${target} mencapai batas *${next}/${grp.maxWarn}* warn dan dikeluarkan.`;
+      const result = await runGroupParticipantAction(
+        baileysSocket,
+        targetJid,
+        'remove',
+        target,
+        hintJid,
+      );
+      const msg = result.ok
+        ? `🚫 @${target} mencapai batas *${next}/${grp.maxWarn}* warn dan dikeluarkan.`
+        : `⚠️ @${target} mencapai batas *${next}/${grp.maxWarn}* warn, namun gagal kick (${result.reason}).`;
       await adapter.sendText(targetJid, msg);
       return msg;
     }

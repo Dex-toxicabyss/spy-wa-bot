@@ -6,6 +6,8 @@ import makeWASocket, {
   type BinaryNode,
   Browsers,
   DisconnectReason,
+  type GroupMetadata,
+  type GroupParticipant,
   type WASocket,
   type WAMessage,
   WAMessageStubType,
@@ -1165,9 +1167,7 @@ export class BaileysAdapter implements MessagingAdapter {
       // Moderation guards for non-owner members
       if (!isOwner) {
         const meta = await sock.groupMetadata(remoteJid).catch(() => null);
-        const senderIsAdmin = Boolean(
-          meta?.participants.find((p) => this.extractPhone(p.id) === senderPhone)?.admin,
-        );
+        const senderIsAdmin = this.isGroupAdmin(meta, participantJid, participantAltJid, senderPhone);
 
         if (!senderIsAdmin) {
           let violation: string | null = null;
@@ -1212,16 +1212,26 @@ export class BaileysAdapter implements MessagingAdapter {
           }
 
           if (violation) {
-            await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
             const prevWarns = grp.warnings[senderPhone] ?? 0;
             const nextWarns = prevWarns + 1;
-            grp.warnings[senderPhone] = nextWarns;
+            const reachedMax = nextWarns >= grp.maxWarn;
+            grp.warnings[senderPhone] = reachedMax ? 0 : nextWarns;
+
+            await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
             await this.automation.persistState(this.namespace);
-            if (nextWarns >= grp.maxWarn) {
-              grp.warnings[senderPhone] = 0;
-              await sock.groupParticipantsUpdate(remoteJid, [participantJid], 'remove').catch(() => {});
+            if (reachedMax) {
+              const kickResult = await this.tryRemoveGroupParticipant(
+                sock,
+                remoteJid,
+                meta,
+                participantJid,
+                participantAltJid,
+                senderPhone,
+              );
               const sent = await sock.sendMessage(remoteJid, {
-                text: `🚫 *@${senderPhone}* dikeluarkan karena melanggar *${violation}* (Warn ${nextWarns}/${grp.maxWarn}).`,
+                text: kickResult.ok
+                  ? `🚫 *@${senderPhone}* dikeluarkan karena melanggar *${violation}* (Warn ${nextWarns}/${grp.maxWarn}).`
+                  : `⚠️ *@${senderPhone}* mencapai batas Warn (${nextWarns}/${grp.maxWarn}) karena *${violation}*, namun gagal kick (${kickResult.reason}).`,
                 mentions: [participantJid],
               });
               this.trackSentId(sent?.key.id);
@@ -1241,10 +1251,7 @@ export class BaileysAdapter implements MessagingAdapter {
       if (grp.botDisabled && !isOwner) return;
       if (grp.mute && !isOwner) {
         const meta = await sock.groupMetadata(remoteJid).catch(() => null);
-        const senderIsAdmin = Boolean(
-          meta?.participants.find((p) => this.extractPhone(p.id) === senderPhone)?.admin,
-        );
-        if (!senderIsAdmin) return;
+        if (!this.isGroupAdmin(meta, participantJid, participantAltJid, senderPhone)) return;
       }
 
       // Check AFK clear & mention notification
@@ -1580,6 +1587,85 @@ export class BaileysAdapter implements MessagingAdapter {
     ];
 
     await Promise.all(deliveries);
+  }
+
+  private findGroupParticipant(
+    meta: GroupMetadata | null,
+    participantJid: string,
+    participantAltJid?: string,
+    senderPhone?: string,
+  ): GroupParticipant | undefined {
+    if (!meta?.participants?.length) return undefined;
+    const phoneDigits = senderPhone?.replace(/\D/g, '');
+    return meta.participants.find((p) => {
+      const candidateJids = [p.id, p.phoneNumber, p.lid].filter((x): x is string =>
+        Boolean(x?.includes('@')),
+      );
+      if (
+        candidateJids.some((c) =>
+          this.isSameIdentity(c, p.phoneNumber ?? p.lid, participantJid, participantAltJid),
+        )
+      ) {
+        return true;
+      }
+      return Boolean(
+        phoneDigits &&
+          candidateJids.some((c) => this.extractPhone(c) === phoneDigits),
+      );
+    });
+  }
+
+  private isGroupAdmin(
+    meta: GroupMetadata | null,
+    participantJid: string,
+    participantAltJid?: string,
+    senderPhone?: string,
+  ): boolean {
+    const p = this.findGroupParticipant(meta, participantJid, participantAltJid, senderPhone);
+    return Boolean(p?.admin || p?.isAdmin || p?.isSuperAdmin);
+  }
+
+  private async tryRemoveGroupParticipant(
+    sock: WASocket,
+    groupId: string,
+    meta: GroupMetadata | null,
+    participantJid: string,
+    participantAltJid?: string,
+    senderPhone?: string,
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const matched = this.findGroupParticipant(meta, participantJid, participantAltJid, senderPhone);
+    const digits = senderPhone?.replace(/\D/g, '');
+    const candidates = Array.from(
+      new Set(
+        [
+          matched?.id,
+          participantJid,
+          participantAltJid,
+          matched?.lid,
+          matched?.phoneNumber,
+          digits ? `${digits}@s.whatsapp.net` : undefined,
+        ].filter((j): j is string => Boolean(j?.includes('@'))),
+      ),
+    );
+
+    let lastReason = 'target JID tidak ditemukan';
+    for (const targetJid of candidates) {
+      try {
+        const res = await sock.groupParticipantsUpdate(groupId, [targetJid], 'remove');
+        const firstStatus =
+          Array.isArray(res) && res[0] && 'status' in res[0] && res[0].status
+            ? String(res[0].status)
+            : '200';
+        if (firstStatus === '200') return { ok: true };
+        if (firstStatus === '403' || firstStatus === '401') {
+          return { ok: false, reason: `bot belum menjadi Admin Grup (${firstStatus})` };
+        }
+        lastReason = `status ${firstStatus}`;
+      } catch (err) {
+        lastReason = err instanceof Error ? err.message : 'gagal request ke WhatsApp';
+      }
+    }
+    return { ok: false, reason: lastReason };
   }
 
   async markAsRead(messageId: string, remoteJid?: string, participant?: string): Promise<void> {
