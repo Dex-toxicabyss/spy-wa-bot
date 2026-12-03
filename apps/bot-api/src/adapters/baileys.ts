@@ -7,6 +7,7 @@ import makeWASocket, {
   DisconnectReason,
   type WASocket,
   type WAMessage,
+  WAMessageStubType,
   type proto,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
@@ -341,9 +342,26 @@ export class BaileysAdapter implements MessagingAdapter {
           const chatId = u.key.remoteJid;
           const targetMsgId = u.key.id;
           if (!chatId || !targetMsgId) continue;
-          const stubRevoked = u.update.messageStubType === 68 || u.update.message === null;
+          const stub = u.update.messageStubType;
+          const isAdminRevoke = stub === WAMessageStubType.ADMIN_REVOKE;
+          const stubRevoked =
+            stub === WAMessageStubType.REVOKE ||
+            isAdminRevoke ||
+            u.update.message === null;
           if (stubRevoked) {
-            await this.handleRevoke(sock, chatId, targetMsgId, u.key.participant ?? chatId).catch(
+            const stubParams = Array.isArray(u.update.messageStubParameters)
+              ? (u.update.messageStubParameters as unknown[])
+              : [];
+            const stubJid = stubParams.find(
+              (p): p is string => typeof p === 'string' && p.includes('@'),
+            );
+            const actorJid =
+              u.update.participant ??
+              u.update.key?.participant ??
+              u.key.participant ??
+              stubJid ??
+              chatId;
+            await this.handleRevoke(sock, chatId, targetMsgId, actorJid, isAdminRevoke).catch(
               () => {},
             );
           }
@@ -403,6 +421,7 @@ export class BaileysAdapter implements MessagingAdapter {
     chatId: string,
     targetId: string,
     actorJid: string,
+    isAdminRevoke = false,
   ): Promise<void> {
     if (!this.automation) return;
     if (!this.automation.markRevokeHandled(this.namespace, targetId)) return;
@@ -411,8 +430,15 @@ export class BaileysAdapter implements MessagingAdapter {
     if (!cached) return;
 
     const rootState = await this.automation.getState(this.namespace);
+    const actorPhone = actorJid.includes('@') ? this.extractPhone(actorJid) : '';
+    const deletedByOtherAdmin =
+      cached.isGroup &&
+      actorJid !== chatId &&
+      Boolean(actorPhone) &&
+      actorPhone !== cached.senderPhone;
+
     let destJid = chatId;
-    let mentions: string[] = [actorJid.includes('@') ? actorJid : cached.senderJid];
+    let mentions: string[] = [];
     let header: string;
 
     if (cached.fromMe) {
@@ -420,7 +446,6 @@ export class BaileysAdapter implements MessagingAdapter {
       const selfTargetJid = this.getSelfRecoveryJid(sock);
       if (!selfTargetJid) return;
       destJid = selfTargetJid;
-      mentions = [];
 
       let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
       if (cached.isGroup) {
@@ -428,9 +453,16 @@ export class BaileysAdapter implements MessagingAdapter {
         locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
       }
 
+      const deletedByLine = deletedByOtherAdmin
+        ? `• Dihapus oleh Admin: +${actorPhone}`
+        : isAdminRevoke
+          ? '• Dihapus oleh: Admin Grup'
+          : '';
+
       header = [
         '🗂️ *BACKUP SELF-DELETE*',
         `• Asal: ${locationLabel}`,
+        deletedByLine,
         cached.text ? `• Isi Pesan:\n${cached.text}` : '',
       ]
         .filter(Boolean)
@@ -443,10 +475,21 @@ export class BaileysAdapter implements MessagingAdapter {
         return;
       }
 
+      mentions = deletedByOtherAdmin
+        ? Array.from(new Set([cached.senderJid, actorJid]))
+        : [cached.senderJid];
+
       const senderTag = `@${cached.senderPhone}`;
+      const deletedByLine = deletedByOtherAdmin
+        ? `• Dihapus oleh Admin: @${actorPhone}`
+        : isAdminRevoke
+          ? '• Dihapus oleh: Admin Grup'
+          : '';
+
       header = [
         `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
         `• Pengirim: ${senderTag} (${cached.senderName})`,
+        deletedByLine,
         cached.text ? `• Isi Pesan:\n${cached.text}` : '',
       ]
         .filter(Boolean)
@@ -632,18 +675,50 @@ export class BaileysAdapter implements MessagingAdapter {
       return;
     }
 
+    // 0. Detect stub-only revoke / admin revoke (even if msg.message is absent)
+    const rawStub = msg.messageStubType;
+    if (
+      rawStub === WAMessageStubType.REVOKE ||
+      rawStub === WAMessageStubType.ADMIN_REVOKE
+    ) {
+      const stubParams = Array.isArray(msg.messageStubParameters)
+        ? (msg.messageStubParameters as unknown[]).filter(
+            (p): p is string => typeof p === 'string',
+          )
+        : [];
+      const protoKey = msg.message?.protocolMessage?.key;
+      const matchedCachedId = stubParams.find((p) =>
+        Boolean(this.automation?.getCachedMessage(this.namespace, remoteJid, p)),
+      );
+      const targetId = protoKey?.id ?? matchedCachedId ?? msg.key.id;
+      if (targetId) {
+        const stubJid = stubParams.find((p) => p.includes('@'));
+        const actorJid = msg.participant ?? msg.key.participant ?? stubJid ?? remoteJid;
+        await this.handleRevoke(
+          sock,
+          remoteJid,
+          targetId,
+          actorJid,
+          rawStub === WAMessageStubType.ADMIN_REVOKE,
+        );
+      }
+      return;
+    }
+
     const rawMsgContent = msg.message;
     if (!rawMsgContent) return;
 
     // 1. Detect Revoke (protocolMessage.type === 0)
     const protoMsg = rawMsgContent.protocolMessage;
     if (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) {
-      await this.handleRevoke(
-        sock,
-        remoteJid,
-        protoMsg.key.id,
-        msg.key.participant ?? remoteJid,
+      const targetParticipant = protoMsg.key.participant ?? '';
+      const actorJid = msg.participant ?? msg.key.participant ?? remoteJid;
+      const isAdminRevoke = Boolean(
+        targetParticipant &&
+          actorJid !== remoteJid &&
+          this.extractPhone(targetParticipant) !== this.extractPhone(actorJid),
       );
+      await this.handleRevoke(sock, remoteJid, protoMsg.key.id, actorJid, isAdminRevoke);
       return;
     }
 

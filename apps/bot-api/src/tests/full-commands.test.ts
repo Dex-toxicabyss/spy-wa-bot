@@ -1,4 +1,5 @@
 import type { WASocket } from '@whiskeysockets/baileys';
+import { WAMessageStubType } from '@whiskeysockets/baileys';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { BaileysAdapter } from '../adapters/baileys.js';
@@ -780,5 +781,170 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       'notify',
     );
     expect(sendMessage.mock.calls.length).toBe(callsBeforeOff);
+  });
+
+  it('recovers group messages deleted by an Admin (both admin self-revoke and admin deleting member via protocolMessage or ADMIN_REVOKE 132 stub)', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const owner = '6281234567890';
+    const gid = '120363000111@g.us';
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antidelete on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRevoke: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        actorJid: string,
+        isAdminRevoke?: boolean,
+      ) => Promise<void>;
+    };
+
+    const memberJid = '6285711223344@s.whatsapp.net';
+    const otherAdminJid = '6289988776655@s.whatsapp.net';
+
+    // 1. Other Admin deletes their own message -> recovered cleanly (not exempt)
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'adm_self_1', fromMe: false, participant: otherAdminJid },
+        pushName: 'Admin B',
+        message: { conversation: 'Pesan admin yang dihapus sendiri' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'rev_adm_self_1', fromMe: false, participant: otherAdminJid },
+        message: {
+          protocolMessage: {
+            key: { remoteJid: gid, id: 'adm_self_1', fromMe: false, participant: otherAdminJid },
+            type: 0,
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Pesan admin yang dihapus sendiri') &&
+          c[1].text.includes('@6289988776655') &&
+          !c[1].text.includes('Dihapus oleh Admin'),
+      ),
+    ).toBe(true);
+
+    // 2. Admin deletes Member's message via protocolMessage (type 0) -> attributes BOTH sender & admin deleter
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'mem_msg_1', fromMe: false, participant: memberJid },
+        pushName: 'Member A',
+        message: { conversation: 'Chat member yang dihapus admin' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'rev_adm_mem_1', fromMe: false, participant: otherAdminJid },
+        message: {
+          protocolMessage: {
+            key: { remoteJid: gid, id: 'mem_msg_1', fromMe: false, participant: memberJid },
+            type: 0,
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Pengirim: @6285711223344') &&
+          c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
+          c[1].text.includes('Chat member yang dihapus admin') &&
+          Array.isArray(c[1].mentions) &&
+          c[1].mentions.includes(memberJid) &&
+          c[1].mentions.includes(otherAdminJid),
+      ),
+    ).toBe(true);
+
+    // 3. Admin deletes Member's message via stub-only ADMIN_REVOKE (132) without msg.message
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'mem_msg_2', fromMe: false, participant: memberJid },
+        pushName: 'Member A',
+        message: { conversation: 'Chat kedua dihapus via stub ADMIN_REVOKE' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'mem_msg_2', fromMe: false },
+        participant: otherAdminJid,
+        messageStubType: WAMessageStubType.ADMIN_REVOKE,
+        messageStubParameters: [otherAdminJid],
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
+          c[1].text.includes('Chat kedua dihapus via stub ADMIN_REVOKE'),
+      ),
+    ).toBe(true);
+
+    // 4. Anonymous ADMIN_REVOKE without actor JID falls back cleanly to 'Admin Grup'
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'mem_msg_3', fromMe: false, participant: memberJid },
+        pushName: 'Member A',
+        message: { conversation: 'Chat ketiga tanpa JID admin' },
+      },
+      'notify',
+    );
+    await internal.handleRevoke(socket, gid, 'mem_msg_3', gid, true);
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Dihapus oleh: Admin Grup') &&
+          c[1].text.includes('Chat ketiga tanpa JID admin'),
+      ),
+    ).toBe(true);
   });
 });
