@@ -13,6 +13,7 @@ import { DuelService } from '../services/duel-service.js';
 import { GameEngine } from '../services/game-engine.js';
 import { MemoryBotStore } from '../store/memory-store.js';
 import { detectVirtexPayload } from '../utils/virtex-detector.js';
+import { hasViewOnceWrapper, unwrapWaMessageContent } from '../utils/wa-media.js';
 import { createDispatchQueue } from '../workers/media-worker.js';
 
 function createMockSocket() {
@@ -1173,6 +1174,127 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('harga jadi 250k') &&
           c[1].text.includes('gratis aja'),
+      ),
+    ).toBe(true);
+  });
+
+  it('unwraps and forwards group View-Once images, videos, and audio via !antiviewonce on (for both member and self messages)', async () => {
+    const fakePhoto = await sharp({
+      create: { width: 64, height: 64, channels: 3, background: { r: 16, g: 185, b: 129 } },
+    })
+      .jpeg()
+      .toBuffer();
+
+    expect(
+      hasViewOnceWrapper({
+        ephemeralMessage: {
+          message: {
+            viewOnceMessageV2: {
+              message: { imageMessage: { url: 'https://mmg.whatsapp.net/test', caption: 'rahasia' } },
+            },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      unwrapWaMessageContent({
+        viewOnceMessageV2Extension: {
+          message: { imageMessage: { caption: 'ext viewonce' } },
+        },
+      })?.imageMessage?.caption,
+    ).toBe('ext viewonce');
+
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      mediaDownloader: async () => fakePhoto,
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const gid = '120363000111@g.us';
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antiviewonce on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    expect((await automation.getGroupState('main', gid)).antiviewonce).toBe(true);
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+    };
+
+    // 1. Member sends viewOnceMessageV2 image inside ephemeralMessage
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'vo_img_1',
+          fromMe: false,
+          participant: '6285711223344@s.whatsapp.net',
+        },
+        message: {
+          ephemeralMessage: {
+            message: {
+              viewOnceMessageV2: {
+                message: {
+                  imageMessage: {
+                    directPath: '/v/t62/test',
+                    mediaKey: Buffer.alloc(32, 1),
+                    mimetype: 'image/jpeg',
+                    caption: 'Foto 1x lihat',
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          Buffer.isBuffer(c[1]?.image) &&
+          typeof c[1]?.caption === 'string' &&
+          c[1].caption.includes('Anti View-Once') &&
+          c[1].caption.includes('@6285711223344') &&
+          c[1].caption.includes('Foto 1x lihat'),
+      ),
+    ).toBe(true);
+
+    // 2. Owner/self sends viewOnce audio/image in group -> also unwrapped & forwarded!
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'vo_self_1', fromMe: true },
+        message: {
+          imageMessage: { viewOnce: true, mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/vo' },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          Buffer.isBuffer(c[1]?.image) &&
+          typeof c[1]?.caption === 'string' &&
+          c[1].caption.includes('@6281234567890'),
       ),
     ).toBe(true);
   });

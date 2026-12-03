@@ -9,7 +9,6 @@ import makeWASocket, {
   type WAMessage,
   WAMessageStubType,
   type proto,
-  downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
@@ -22,6 +21,11 @@ import type {
   CachedWaMessage,
 } from '../services/baileys-automation-service.js';
 import { detectVirtexPayload } from '../utils/virtex-detector.js';
+import {
+  downloadWaMediaBuffer,
+  hasViewOnceWrapper,
+  unwrapWaMessageContent,
+} from '../utils/wa-media.js';
 import type { AdapterSendResult, MediaUploadResult, MessagingAdapter } from './types.js';
 
 export interface BaileysInboundEvent {
@@ -43,31 +47,14 @@ export interface BaileysAdapterOptions {
   automation?: BaileysAutomationService;
   ownerNumbers?: () => string[];
   maxUnlinkedQrCycles?: number;
+  mediaDownloader?: (msg: WAMessage, sock: WASocket) => Promise<Buffer | undefined>;
   onMessage: (event: BaileysInboundEvent) => Promise<void>;
 }
 
 const MAX_CACHE_MEDIA_BYTES = 2 * 1024 * 1024;
 
-function unwrapMessageContent(
-  msg?: proto.IMessage | null,
-): proto.IMessage | null | undefined {
-  if (!msg) return msg;
-  if (msg.ephemeralMessage?.message) return unwrapMessageContent(msg.ephemeralMessage.message);
-  if (msg.viewOnceMessage?.message) return unwrapMessageContent(msg.viewOnceMessage.message);
-  if (msg.viewOnceMessageV2?.message) return unwrapMessageContent(msg.viewOnceMessageV2.message);
-  if (msg.viewOnceMessageV2Extension?.message) {
-    return unwrapMessageContent(msg.viewOnceMessageV2Extension.message);
-  }
-  if (msg.editedMessage?.message) return unwrapMessageContent(msg.editedMessage.message);
-  if (msg.deviceSentMessage?.message) return unwrapMessageContent(msg.deviceSentMessage.message);
-  if (msg.documentWithCaptionMessage?.message) {
-    return unwrapMessageContent(msg.documentWithCaptionMessage.message);
-  }
-  return msg;
-}
-
 export function extractTextFromWAMessage(msg?: proto.IMessage | null): string {
-  const m = unwrapMessageContent(msg);
+  const m = unwrapWaMessageContent(msg);
   if (!m) return '';
   return (
     m.conversation ??
@@ -115,6 +102,7 @@ export class BaileysAdapter implements MessagingAdapter {
   private readonly automation?: BaileysAutomationService;
   private readonly ownerNumbers?: () => string[];
   private readonly maxUnlinkedQrCycles?: number;
+  private readonly mediaDownloader?: (msg: WAMessage, sock: WASocket) => Promise<Buffer | undefined>;
   private readonly onMessage: (event: BaileysInboundEvent) => Promise<void>;
   private readonly logger = pino({ level: 'silent' });
   private readonly sentMessageIds = new Set<string>();
@@ -137,6 +125,7 @@ export class BaileysAdapter implements MessagingAdapter {
     this.automation = options.automation;
     this.ownerNumbers = options.ownerNumbers;
     this.maxUnlinkedQrCycles = options.maxUnlinkedQrCycles;
+    this.mediaDownloader = options.mediaDownloader;
     this.onMessage = options.onMessage;
   }
 
@@ -815,7 +804,8 @@ export class BaileysAdapter implements MessagingAdapter {
           )
         : [];
       const protoKey =
-        msg.message?.protocolMessage?.key ?? unwrapMessageContent(msg.message)?.protocolMessage?.key;
+        msg.message?.protocolMessage?.key ??
+        unwrapWaMessageContent(msg.message)?.protocolMessage?.key;
       const matchedCachedId = stubParams.find((p) =>
         Boolean(this.automation?.getCachedMessage(this.namespace, remoteJid, p)),
       );
@@ -836,9 +826,16 @@ export class BaileysAdapter implements MessagingAdapter {
     }
 
     const rawMsgContent = msg.message;
-    if (!rawMsgContent) return;
+    if (!rawMsgContent) {
+      if (msg.key.isViewOnce && process.env.NODE_ENV !== 'test') {
+        console.info(
+          `[SPY:AntiViewOnce] WhatsApp Companion Privacy stripped view-once payload (${remoteJid})`,
+        );
+      }
+      return;
+    }
 
-    const unwrapped = unwrapMessageContent(rawMsgContent);
+    const unwrapped = unwrapWaMessageContent(rawMsgContent);
 
     // 1. Detect Revoke (protocolMessage.type === 0, directly or wrapped inside ephemeral/deviceSent)
     const protoMsg = rawMsgContent.protocolMessage ?? unwrapped?.protocolMessage;
@@ -931,38 +928,31 @@ export class BaileysAdapter implements MessagingAdapter {
       unwrapped?.audioMessage ||
       unwrapped?.documentMessage
     ) {
-      try {
-        const buf = await downloadMediaMessage(msg, 'buffer', {});
-        if (Buffer.isBuffer(buf)) {
-          mediaBuffer = buf;
-          if (unwrapped.imageMessage || unwrapped.stickerMessage) {
-            mediaBase64 = buf.toString('base64');
-          }
-        }
-      } catch {
-        // ignore download error
+      mediaBuffer = this.mediaDownloader
+        ? await this.mediaDownloader(msg, sock).catch(() => undefined)
+        : await downloadWaMediaBuffer(msg, { sock, logger: this.logger });
+      if (mediaBuffer && (unwrapped.imageMessage || unwrapped.stickerMessage)) {
+        mediaBase64 = mediaBuffer.toString('base64');
       }
     }
 
     // If current msg has no media but quotes a message with media, extract quoted media too!
     if (upsertType === 'notify' && !mediaBase64 && ctxInfo?.quotedMessage) {
-      const qm = unwrapMessageContent(ctxInfo.quotedMessage);
-      if (qm?.imageMessage || qm?.stickerMessage) {
-        try {
-          const fakeQuoted = {
-            key: {
-              remoteJid,
-              id: ctxInfo.stanzaId ?? '',
-              participant: ctxInfo.participant ?? participantJid,
-            },
-            message: ctxInfo.quotedMessage,
-          } as WAMessage;
-          const qbuf = await downloadMediaMessage(fakeQuoted, 'buffer', {});
-          if (Buffer.isBuffer(qbuf)) {
-            mediaBase64 = qbuf.toString('base64');
-          }
-        } catch {
-          // ignore quoted download failure
+      const qm = unwrapWaMessageContent(ctxInfo.quotedMessage);
+      if (qm?.imageMessage || qm?.stickerMessage || qm?.videoMessage || qm?.audioMessage) {
+        const fakeQuoted = {
+          key: {
+            remoteJid,
+            id: ctxInfo.stanzaId ?? '',
+            participant: ctxInfo.participant ?? participantJid,
+          },
+          message: ctxInfo.quotedMessage,
+        } as WAMessage;
+        const qbuf = this.mediaDownloader
+          ? await this.mediaDownloader(fakeQuoted, sock).catch(() => undefined)
+          : await downloadWaMediaBuffer(fakeQuoted, { sock, logger: this.logger });
+        if (qbuf && (qm.imageMessage || qm.stickerMessage)) {
+          mediaBase64 = qbuf.toString('base64');
         }
       }
     }
@@ -993,36 +983,53 @@ export class BaileysAdapter implements MessagingAdapter {
 
     if (upsertType !== 'notify') return;
 
-    // 6. Group real-time automations (view-once, captcha, moderation, stats, afk, auto-list)
-    if (this.automation && isGroup && !msg.key.fromMe) {
+    // 5b. Group Anti View-Once (supports !fromMe and fromMe, nested wrappers, image/video/audio)
+    const isViewOnce = hasViewOnceWrapper(rawMsgContent);
+    if (this.automation && isGroup && isViewOnce) {
       const grp = await this.automation.getGroupState(this.namespace, remoteJid);
-
-      // View-Once unwrap in group
-      const isViewOnce = Boolean(
-        rawMsgContent.viewOnceMessage ||
-          rawMsgContent.viewOnceMessageV2 ||
-          rawMsgContent.viewOnceMessageV2Extension ||
-          unwrapped?.imageMessage?.viewOnce ||
-          unwrapped?.videoMessage?.viewOnce ||
-          unwrapped?.audioMessage?.viewOnce,
-      );
-      if (isViewOnce && grp.antiviewonce && mediaBuffer) {
-        if (unwrapped?.imageMessage) {
-          const sent = await sock.sendMessage(remoteJid, {
-            image: mediaBuffer,
-            caption: `👁️ *Anti View-Once* (dari @${senderPhone})`,
-            mentions: [participantJid],
-          });
-          this.trackSentId(sent?.key.id);
-        } else if (unwrapped?.videoMessage) {
-          const sent = await sock.sendMessage(remoteJid, {
-            video: mediaBuffer,
-            caption: `👁️ *Anti View-Once* (dari @${senderPhone})`,
-            mentions: [participantJid],
-          });
-          this.trackSentId(sent?.key.id);
+      if (grp.antiviewonce) {
+        if (!mediaBuffer) {
+          if (process.env.NODE_ENV !== 'test') {
+            console.info(
+              `[SPY:AntiViewOnce] View-Once detected but mediaBuffer missing (${this.namespace}): chat=${remoteJid} sender=${senderPhone}`,
+            );
+          }
+        } else {
+          const baseCaption = `👁️ *Anti View-Once* (dari @${senderPhone})${textBody ? `\n${textBody}` : ''}`;
+          if (unwrapped?.imageMessage) {
+            const sent = await sock.sendMessage(remoteJid, {
+              image: mediaBuffer,
+              caption: baseCaption,
+              mentions: [participantJid],
+            });
+            this.trackSentId(sent?.key.id);
+          } else if (unwrapped?.videoMessage) {
+            const sent = await sock.sendMessage(remoteJid, {
+              video: mediaBuffer,
+              caption: baseCaption,
+              mentions: [participantJid],
+            });
+            this.trackSentId(sent?.key.id);
+          } else if (unwrapped?.audioMessage) {
+            const s1 = await sock.sendMessage(remoteJid, {
+              text: baseCaption,
+              mentions: [participantJid],
+            });
+            this.trackSentId(s1?.key.id);
+            const s2 = await sock.sendMessage(remoteJid, {
+              audio: mediaBuffer,
+              mimetype: unwrapped.audioMessage.mimetype ?? 'audio/mp4',
+              ptt: Boolean(unwrapped.audioMessage.ptt),
+            });
+            this.trackSentId(s2?.key.id);
+          }
         }
       }
+    }
+
+    // 6. Group real-time automations (captcha, moderation, stats, afk, auto-list)
+    if (this.automation && isGroup && !msg.key.fromMe) {
+      const grp = await this.automation.getGroupState(this.namespace, remoteJid);
 
       // Captcha verification check
       const pendingCap = this.automation.getPendingCaptcha(

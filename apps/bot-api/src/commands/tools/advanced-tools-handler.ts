@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import { type WAMessage, downloadMediaMessage } from '@whiskeysockets/baileys';
+import type { WAMessage } from '@whiskeysockets/baileys';
 import sharp from 'sharp';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import { renderMakerImagePng, renderTextStickerWebp } from '../../services/media-renderer.js';
+import { downloadWaMediaBuffer, unwrapWaMessageContent } from '../../utils/wa-media.js';
 import { buildStoreZipBuffer } from '../../utils/zip-builder.js';
 import type { CommandExecutionContext } from '../context.js';
 
@@ -393,13 +394,11 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
     const quoted = getQuotedWaMessage(ctx);
     if (ctx.baileysSocket && ctx.replyJid && quoted) {
       try {
-        const buf = await downloadMediaMessage(quoted, 'buffer', {});
+        const buf = await downloadWaMediaBuffer(quoted, { sock: ctx.baileysSocket });
         if (Buffer.isBuffer(buf)) {
-          const hasVideo = Boolean(
-            quoted.message?.videoMessage ||
-              quoted.message?.viewOnceMessageV2?.message?.videoMessage ||
-              quoted.message?.viewOnceMessage?.message?.videoMessage,
-          );
+          const innerQuoted = unwrapWaMessageContent(quoted.message);
+          const hasVideo = Boolean(innerQuoted?.videoMessage);
+          const hasAudio = Boolean(innerQuoted?.audioMessage);
           if (name === 'toptv' || (name === 'ptvtovideo' && hasVideo)) {
             await ctx.baileysSocket.sendMessage(ctx.replyJid, {
               video: buf,
@@ -413,6 +412,13 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
               video: buf,
               viewOnce: name === 'toviewonce',
               caption: name === 'readviewonce' ? '👁️ Media sekali lihat dibuka!' : undefined,
+            });
+          } else if (hasAudio) {
+            await ctx.baileysSocket.sendMessage(ctx.replyJid, {
+              audio: buf,
+              mimetype: innerQuoted?.audioMessage?.mimetype ?? 'audio/mp4',
+              ptt: Boolean(innerQuoted?.audioMessage?.ptt),
+              viewOnce: name === 'toviewonce',
             });
           } else {
             await ctx.baileysSocket.sendMessage(ctx.replyJid, {
