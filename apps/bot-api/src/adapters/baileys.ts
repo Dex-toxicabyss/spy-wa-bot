@@ -774,16 +774,10 @@ export class BaileysAdapter implements MessagingAdapter {
     // 1. Detect Revoke (protocolMessage.type === 0, directly or wrapped inside ephemeral/deviceSent)
     const protoMsg = rawMsgContent.protocolMessage ?? unwrapped?.protocolMessage;
     if (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) {
-      const targetParticipant = protoMsg.key.participant ?? '';
       const actorJid =
         protoMsg.invokerJid ?? msg.participant ?? msg.key.participant ?? remoteJid;
       const actorAltJid = msg.key.participantAlt;
-      const isAdminRevoke = Boolean(
-        protoMsg.invokerJid ||
-          (targetParticipant &&
-            actorJid !== remoteJid &&
-            !this.isSameIdentity(actorJid, actorAltJid, targetParticipant, undefined)),
-      );
+      const isAdminRevoke = Boolean(protoMsg.invokerJid);
       await this.handleRevoke(
         sock,
         remoteJid,

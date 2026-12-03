@@ -239,6 +239,7 @@ export class BaileysAutomationService {
   private readonly redis: Redis | null;
   private readonly states = new Map<string, GlobalBotSettingsState>();
   private readonly messageCache = new Map<string, CachedWaMessage>();
+  private readonly messageByIdCache = new Map<string, CachedWaMessage>();
   private readonly processedRevokes = new Set<string>();
   private readonly spamWindows = new Map<string, number[]>();
   private readonly adminDemoteWindows = new Map<string, number[]>();
@@ -302,12 +303,22 @@ export class BaileysAutomationService {
     return `spy:msgcache:${ns}:${chatId}:${messageId}`;
   }
 
+  private redisMsgByIdKey(ns: string, messageId: string): string {
+    return `spy:msgcache:${ns}:id:${messageId}`;
+  }
+
   cacheMessage(namespace: string, msg: CachedWaMessage): void {
     const key = `${namespace}:${msg.chatId}:${msg.id}`;
+    const byIdKey = `${namespace}:${msg.id}`;
     this.messageCache.set(key, msg);
+    this.messageByIdCache.set(byIdKey, msg);
     if (this.messageCache.size > 2000) {
       const oldest = this.messageCache.keys().next().value;
       if (oldest) this.messageCache.delete(oldest);
+    }
+    if (this.messageByIdCache.size > 2000) {
+      const oldest = this.messageByIdCache.keys().next().value;
+      if (oldest) this.messageByIdCache.delete(oldest);
     }
 
     if (this.redis) {
@@ -330,14 +341,22 @@ export class BaileysAutomationService {
         fileName: msg.fileName,
         timestamp: msg.timestamp,
       };
+      const serialized = JSON.stringify(compact);
       void this.redis
-        .set(this.redisMsgKey(namespace, msg.chatId, msg.id), JSON.stringify(compact), 'EX', 86_400)
+        .set(this.redisMsgKey(namespace, msg.chatId, msg.id), serialized, 'EX', 86_400)
+        .catch(() => {});
+      void this.redis
+        .set(this.redisMsgByIdKey(namespace, msg.id), serialized, 'EX', 86_400)
         .catch(() => {});
     }
   }
 
   getCachedMessage(namespace: string, chatId: string, messageId: string): CachedWaMessage | null {
-    return this.messageCache.get(`${namespace}:${chatId}:${messageId}`) ?? null;
+    return (
+      this.messageCache.get(`${namespace}:${chatId}:${messageId}`) ??
+      this.messageByIdCache.get(`${namespace}:${messageId}`) ??
+      null
+    );
   }
 
   async getCachedMessageAsync(
@@ -349,13 +368,14 @@ export class BaileysAutomationService {
     if (ramHit) return ramHit;
     if (!this.redis) return null;
 
-    const raw = await this.redis
-      .get(this.redisMsgKey(namespace, chatId, messageId))
-      .catch(() => null);
+    const raw =
+      (await this.redis.get(this.redisMsgKey(namespace, chatId, messageId)).catch(() => null)) ??
+      (await this.redis.get(this.redisMsgByIdKey(namespace, messageId)).catch(() => null));
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw) as CachedWaMessage;
-      this.messageCache.set(`${namespace}:${chatId}:${messageId}`, parsed);
+      this.messageCache.set(`${namespace}:${parsed.chatId}:${messageId}`, parsed);
+      this.messageByIdCache.set(`${namespace}:${messageId}`, parsed);
       return parsed;
     } catch {
       return null;

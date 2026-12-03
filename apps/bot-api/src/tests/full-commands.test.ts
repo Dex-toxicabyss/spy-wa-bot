@@ -1055,5 +1055,55 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[1].text.includes('Nmenu yang dihapus pakai invokerJid'),
       ),
     ).toBe(true);
+
+    // 8. Regular non-admin member deleting their own message in group (even with @lid vs @s.whatsapp.net alt)
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'reg_mem_lid_1',
+          fromMe: false,
+          participant: '112233445566@lid',
+          participantAlt: memberJid,
+        },
+        pushName: 'Member Biasa',
+        message: { conversation: 'Pesan member biasa yang ditarik sendiri' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'rev_reg_mem_1',
+          fromMe: false,
+          participant: memberJid,
+        },
+        message: {
+          protocolMessage: {
+            key: {
+              remoteJid: gid,
+              id: 'reg_mem_lid_1',
+              fromMe: false,
+              participant: '112233445566@lid',
+            },
+            type: 0,
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Pengirim: @6285711223344') &&
+          c[1].text.includes('Pesan member biasa yang ditarik sendiri') &&
+          !c[1].text.includes('Dihapus oleh Admin'),
+      ),
+    ).toBe(true);
   });
 });
