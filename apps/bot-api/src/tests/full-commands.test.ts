@@ -1297,5 +1297,248 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[1].caption.includes('@6281234567890'),
       ),
     ).toBe(true);
+
+    // 3. Owner/self viewOnce synced via upsertType='append' with fresh timestamp unwraps once & deduplicates against 'notify'
+    const nowSec = Math.floor(Date.now() / 1000);
+    const selfAppendMsg = {
+      key: { remoteJid: gid, id: 'vo_self_append_1', fromMe: true },
+      messageTimestamp: nowSec,
+      message: {
+        viewOnceMessageV2: {
+          message: {
+            imageMessage: {
+              viewOnce: true,
+              mimetype: 'image/jpeg',
+              url: 'https://mmg.whatsapp.net/vo-append',
+              caption: 'Foto 1x self append',
+            },
+          },
+        },
+      },
+    };
+    await internal.handleUpsertMessage(socket, selfAppendMsg, 'append');
+    await internal.handleUpsertMessage(socket, selfAppendMsg, 'notify');
+    const appendForwards = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        Buffer.isBuffer(c[1]?.image) &&
+        typeof c[1]?.caption === 'string' &&
+        c[1].caption.includes('Foto 1x self append'),
+    );
+    expect(appendForwards).toHaveLength(1);
+
+    // 4. WhatsApp Companion <unavailable type="view_once"> sends private diagnostic DM to Owner, never to group, and deduplicates
+    const unavailableMsg = {
+      key: {
+        remoteJid: gid,
+        id: 'vo_unavail_1',
+        fromMe: false,
+        participant: '6285711223344@s.whatsapp.net',
+        isViewOnce: true,
+      },
+      message: undefined,
+    };
+    await internal.handleUpsertMessage(socket, unavailableMsg, 'notify');
+    await internal.handleUpsertMessage(socket, unavailableMsg, 'notify');
+
+    const ownerDmNotices = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === '6281234567890@s.whatsapp.net' &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('Anti View-Once') &&
+        c[1].text.includes('view_once_unavailable_fanout'),
+    );
+    expect(ownerDmNotices).toHaveLength(1);
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('view_once_unavailable_fanout'),
+      ),
+    ).toBe(false);
+
+    // 5. Payload present but CDN media download returns null -> private diagnostic DM to Owner
+    const adapterNoMedia = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      mediaDownloader: async () => undefined,
+      onMessage: async () => {},
+    });
+    Object.assign(adapterNoMedia as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+    const internalNoMedia = adapterNoMedia as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+    };
+    await internalNoMedia.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'vo_media_fail_1',
+          fromMe: false,
+          participant: '6285711223344@s.whatsapp.net',
+        },
+        message: {
+          viewOnceMessageV2: {
+            message: {
+              imageMessage: {
+                viewOnce: true,
+                mimetype: 'image/jpeg',
+                url: 'https://mmg.whatsapp.net/expired',
+              },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === '6281234567890@s.whatsapp.net' &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Anti View-Once') &&
+          c[1].text.includes('mediaKey kedaluwarsa'),
+      ),
+    ).toBe(true);
+  });
+
+  it('captures group/PC anti-delete & anti-edit with zero cooldown, pre-download cache, and PC edit support', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    for (const cmdName of ['antidelete', 'antiedit', 'antiviewonce', 'antideletepc', 'antideleteself']) {
+      expect(COMMAND_CATALOG.find((c) => c.name === cmdName)?.cooldownSeconds).toBe(0);
+    }
+
+    const { socket, sendMessage } = createMockSocket();
+    let releaseSlowMedia!: () => void;
+    const slowMediaGate = new Promise<void>((resolve) => {
+      releaseSlowMedia = resolve;
+    });
+
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      mediaDownloader: async () => {
+        await slowMediaGate;
+        return undefined;
+      },
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const owner = '6281234567890';
+    const gid = '120363000111@g.us';
+    const pcJid = '6285711223344@s.whatsapp.net';
+
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antidelete on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: pcJid,
+      messageText: '!antideletepc on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: pcJid,
+      messageText: '!antiedit on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    expect((await automation.getState('main')).antieditpc).toBe(true);
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRevoke: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        actorJid: string,
+        isAdminRevoke?: boolean,
+        actorAltJid?: string,
+      ) => Promise<void>;
+    };
+
+    // 1. Pre-download instant cache: start handling slow image message WITHOUT awaiting media completion, revoke immediately
+    const pendingMediaMsg = internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'fast_del_img_1', fromMe: false, participant: pcJid },
+        pushName: 'Raffa',
+        message: { imageMessage: { mimetype: 'image/jpeg', caption: 'Caption foto cepat' } },
+      },
+      'notify',
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await internal.handleRevoke(socket, gid, 'fast_del_img_1', pcJid, false);
+    releaseSlowMedia();
+    await pendingMediaMsg;
+
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-DELETE GRUP') &&
+          c[1].text.includes('Caption foto cepat'),
+      ),
+    ).toBe(true);
+
+    // 2. Private chat (PC) anti-edit detects text edit AND caption edit immediately
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: pcJid, id: 'pc_edit_1', fromMe: false },
+        pushName: 'Klien',
+        message: { conversation: 'Deal 500k' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: pcJid, id: 'pc_edit_ev_1', fromMe: false },
+        message: {
+          protocolMessage: {
+            key: { remoteJid: pcJid, id: 'pc_edit_1', fromMe: false },
+            type: 14,
+            editedMessage: { conversation: 'Deal 50k aja' },
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === pcJid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-EDIT CHAT PRIBADI') &&
+          c[1].text.includes('Deal 500k') &&
+          c[1].text.includes('Deal 50k aja'),
+      ),
+    ).toBe(true);
   });
 });

@@ -106,6 +106,8 @@ export class BaileysAdapter implements MessagingAdapter {
   private readonly onMessage: (event: BaileysInboundEvent) => Promise<void>;
   private readonly logger = pino({ level: 'silent' });
   private readonly sentMessageIds = new Set<string>();
+  private readonly processedViewOnceIds = new Set<string>();
+  private readonly failedViewOnceIds = new Set<string>();
   private readonly mediaBufferCache = new Map<string, { buffer: Buffer; mimeType: string }>();
 
   private sock: WASocket | null = null;
@@ -223,9 +225,19 @@ export class BaileysAdapter implements MessagingAdapter {
           keys: makeCacheableSignalKeyStore(state.keys, this.logger),
         },
         connectTimeoutMs: 30_000,
+        retryRequestDelayMs: 100,
         syncFullHistory: false,
         markOnlineOnConnect: true,
         generateHighQualityLinkPreview: false,
+        getMessage: async (key) => {
+          if (!key.id || !this.automation) return undefined;
+          const cached = await this.automation.getCachedMessageAsync(
+            this.namespace,
+            key.remoteJid ?? '',
+            key.id,
+          );
+          return cached?.rawMessage?.message ?? undefined;
+        },
       });
 
       this.sock = sock;
@@ -324,68 +336,79 @@ export class BaileysAdapter implements MessagingAdapter {
 
       sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (this.connectionGeneration !== generation) return;
-        for (const msg of messages) {
-          await this.handleUpsertMessage(sock, msg, type).catch((err) => {
-            if (process.env.NODE_ENV !== 'test') {
-              console.error(`[SPY:Baileys] upsert error (${this.namespace}):`, err);
-            }
-          });
-        }
+        await Promise.all(
+          messages.map((msg) =>
+            this.handleUpsertMessage(sock, msg, type).catch((err) => {
+              if (process.env.NODE_ENV !== 'test') {
+                console.error(`[SPY:Baileys] upsert error (${this.namespace}):`, err);
+              }
+            }),
+          ),
+        );
       });
 
       sock.ev.on('messages.update', async (updates) => {
         if (this.connectionGeneration !== generation || !this.automation) return;
-        for (const u of updates) {
-          const chatId = u.key.remoteJid;
-          const targetMsgId = u.key.id;
-          if (!chatId || !targetMsgId) continue;
+        await Promise.all(
+          updates.map(async (u) => {
+            const chatId = u.key.remoteJid;
+            const targetMsgId = u.key.id;
+            if (!chatId || !targetMsgId) return;
 
-          const editedPayload =
-            u.update.message?.editedMessage?.message ??
-            u.update.message?.protocolMessage?.editedMessage ??
-            null;
-          if (editedPayload && chatId.endsWith('@g.us')) {
-            await this.handleEdit(sock, chatId, targetMsgId, editedPayload).catch((err) => {
-              if (process.env.NODE_ENV !== 'test') {
-                console.error(`[SPY:Baileys] update edit error (${this.namespace}):`, err);
-              }
-            });
-          }
+            const unwrappedUpdateMsg = unwrapWaMessageContent(u.update.message);
+            const editedPayload =
+              u.update.message?.editedMessage?.message ??
+              unwrappedUpdateMsg?.editedMessage?.message ??
+              u.update.message?.protocolMessage?.editedMessage ??
+              unwrappedUpdateMsg?.protocolMessage?.editedMessage ??
+              null;
+            if (editedPayload) {
+              const editTargetId =
+                u.update.message?.editedMessage?.message?.protocolMessage?.key?.id ??
+                unwrappedUpdateMsg?.editedMessage?.message?.protocolMessage?.key?.id ??
+                targetMsgId;
+              await this.handleEdit(sock, chatId, editTargetId, editedPayload).catch((err) => {
+                if (process.env.NODE_ENV !== 'test') {
+                  console.error(`[SPY:Baileys] update edit error (${this.namespace}):`, err);
+                }
+              });
+            }
 
-          const stub = u.update.messageStubType;
-          const isAdminRevoke = stub === WAMessageStubType.ADMIN_REVOKE;
-          const stubRevoked =
-            stub === WAMessageStubType.REVOKE ||
-            isAdminRevoke ||
-            u.update.message === null;
-          if (stubRevoked) {
-            const stubParams = Array.isArray(u.update.messageStubParameters)
-              ? (u.update.messageStubParameters as unknown[])
-              : [];
-            const stubJid = stubParams.find(
-              (p): p is string => typeof p === 'string' && p.includes('@'),
-            );
-            const actorJid =
-              u.update.participant ??
-              u.update.key?.participant ??
-              u.key.participant ??
-              stubJid ??
-              chatId;
-            const actorAltJid = u.update.key?.participantAlt ?? u.key.participantAlt;
-            await this.handleRevoke(
-              sock,
-              chatId,
-              targetMsgId,
-              actorJid,
-              isAdminRevoke,
-              actorAltJid,
-            ).catch((err) => {
-              if (process.env.NODE_ENV !== 'test') {
-                console.error(`[SPY:Baileys] update revoke error (${this.namespace}):`, err);
-              }
-            });
-          }
-        }
+            const stub = u.update.messageStubType;
+            const isAdminRevoke = stub === WAMessageStubType.ADMIN_REVOKE;
+            const stubRevoked =
+              stub === WAMessageStubType.REVOKE ||
+              isAdminRevoke ||
+              u.update.message === null;
+            if (stubRevoked) {
+              const stubParams = Array.isArray(u.update.messageStubParameters)
+                ? (u.update.messageStubParameters as unknown[])
+                : [];
+              const stubJid = stubParams.find(
+                (p): p is string => typeof p === 'string' && p.includes('@'),
+              );
+              const actorJid =
+                u.update.participant ??
+                u.update.key?.participant ??
+                u.key.participant ??
+                stubJid ??
+                chatId;
+              const actorAltJid = u.update.key?.participantAlt ?? u.key.participantAlt;
+              await this.handleRevoke(
+                sock,
+                chatId,
+                targetMsgId,
+                actorJid,
+                isAdminRevoke,
+                actorAltJid,
+              ).catch((err) => {
+                if (process.env.NODE_ENV !== 'test') {
+                  console.error(`[SPY:Baileys] update revoke error (${this.namespace}):`, err);
+                }
+              });
+            }
+          }),
+        );
       });
 
       sock.ev.on('group-participants.update', async (ev) => {
@@ -546,12 +569,22 @@ export class BaileysAdapter implements MessagingAdapter {
     targetId: string,
     editedPayload: proto.IMessage,
   ): Promise<void> {
-    if (!this.automation || !chatId.endsWith('@g.us')) return;
-    const grp = await this.automation.getGroupState(this.namespace, chatId);
-    if (!grp.antiedit) return;
+    if (!this.automation) return;
+    const isGroup = chatId.endsWith('@g.us');
+    if (isGroup) {
+      const grp = await this.automation.getGroupState(this.namespace, chatId);
+      if (!grp.antiedit) return;
+    } else {
+      const rootState = await this.automation.getState(this.namespace);
+      const pcEditEnabled = rootState.antieditpc ?? rootState.antideletepc;
+      if (!pcEditEnabled) return;
+    }
 
     const oldCached = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
-    const resolvedPayload = editedPayload.protocolMessage?.editedMessage ?? editedPayload;
+    const resolvedPayload =
+      unwrapWaMessageContent(editedPayload)?.protocolMessage?.editedMessage ??
+      editedPayload.protocolMessage?.editedMessage ??
+      editedPayload;
     const newText = extractTextFromWAMessage(resolvedPayload);
 
     if (!oldCached) {
@@ -561,9 +594,13 @@ export class BaileysAdapter implements MessagingAdapter {
       return;
     }
 
-    if (oldCached.text && newText && oldCached.text !== newText) {
+    const prevText = oldCached.text ?? '';
+    if (newText && prevText !== newText) {
+      const senderLabel = isGroup
+        ? `@${oldCached.senderPhone}`
+        : `@${oldCached.senderPhone} (${oldCached.senderName})`;
       const sent = await sock.sendMessage(chatId, {
-        text: `✏️ *ANTI-EDIT GRUP*\n• Pengirim: @${oldCached.senderPhone}\n• Pesan Asli: "${oldCached.text}"\n• Diedit Menjadi: "${newText}"`,
+        text: `✏️ *ANTI-EDIT ${isGroup ? 'GRUP' : 'CHAT PRIBADI'}*\n• Pengirim: ${senderLabel}\n• Pesan Asli: "${prevText || '(tanpa teks/caption)'}"\n• Diedit Menjadi: "${newText}"`,
         mentions: [oldCached.senderJid],
       });
       this.trackSentId(sent?.key.id);
@@ -612,6 +649,8 @@ export class BaileysAdapter implements MessagingAdapter {
       );
     }
 
+    const revokeTasks: Array<Promise<void>> = [];
+
     if (shouldReplayInChat) {
       const mentions =
         deletedByDifferentActor && actorKnown
@@ -634,37 +673,45 @@ export class BaileysAdapter implements MessagingAdapter {
         .filter(Boolean)
         .join('\n');
 
-      await this.sendRevokePayload(sock, chatId, header, mentions, cached);
+      revokeTasks.push(this.sendRevokePayload(sock, chatId, header, mentions, cached));
     }
 
     // 2. Private self-delete backup to owner/self DM when antideleteself is active
     if (cached.fromMe && rootState.antideleteself) {
       const selfTargetJid = this.getSelfRecoveryJid(sock);
-      if (!selfTargetJid) return;
+      if (selfTargetJid) {
+        revokeTasks.push(
+          (async () => {
+            let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
+            if (cached.isGroup) {
+              const meta = await sock.groupMetadata(chatId).catch(() => null);
+              locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
+            }
 
-      let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
-      if (cached.isGroup) {
-        const meta = await sock.groupMetadata(chatId).catch(() => null);
-        locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
+            const deletedByLine =
+              deletedByDifferentActor && actorPhone
+                ? `• Dihapus oleh Admin: +${actorPhone}`
+                : isAdminRevoke
+                  ? '• Dihapus oleh: Admin Grup'
+                  : '';
+
+            const selfHeader = [
+              '🗂️ *BACKUP SELF-DELETE*',
+              `• Asal: ${locationLabel}`,
+              deletedByLine,
+              cached.text ? `• Isi Pesan:\n${cached.text}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+
+            await this.sendRevokePayload(sock, selfTargetJid, selfHeader, [], cached);
+          })(),
+        );
       }
+    }
 
-      const deletedByLine =
-        deletedByDifferentActor && actorPhone
-          ? `• Dihapus oleh Admin: +${actorPhone}`
-          : isAdminRevoke
-            ? '• Dihapus oleh: Admin Grup'
-            : '';
-
-      const selfHeader = [
-        '🗂️ *BACKUP SELF-DELETE*',
-        `• Asal: ${locationLabel}`,
-        deletedByLine,
-        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      await this.sendRevokePayload(sock, selfTargetJid, selfHeader, [], cached);
+    if (revokeTasks.length > 0) {
+      await Promise.all(revokeTasks);
     }
   }
 
@@ -827,10 +874,24 @@ export class BaileysAdapter implements MessagingAdapter {
 
     const rawMsgContent = msg.message;
     if (!rawMsgContent) {
-      if (msg.key.isViewOnce && process.env.NODE_ENV !== 'test') {
-        console.info(
-          `[SPY:AntiViewOnce] WhatsApp Companion Privacy stripped view-once payload (${remoteJid})`,
-        );
+      if (msg.key.isViewOnce && this.recordBoundedId(this.failedViewOnceIds, msg.key.id)) {
+        if (process.env.NODE_ENV !== 'test') {
+          console.info(
+            `[SPY:AntiViewOnce] WhatsApp Companion Privacy stripped view-once payload (${remoteJid})`,
+          );
+        }
+        if (remoteJid.endsWith('@g.us')) {
+          const unavailableSender = this.extractPhone(
+            msg.key.participant ??
+              (msg.key.fromMe ? (this.getSelfRecoveryJid(sock) ?? remoteJid) : remoteJid),
+          );
+          await this.notifyViewOnceFailure(
+            sock,
+            remoteJid,
+            unavailableSender,
+            'Server WhatsApp menahan payload View-Once dari perangkat tertaut (<unavailable type="view_once"> / view_once_unavailable_fanout).',
+          );
+        }
       }
       return;
     }
@@ -865,7 +926,7 @@ export class BaileysAdapter implements MessagingAdapter {
         ? protoMsg.key?.id
         : (rawMsgContent.editedMessage?.message?.protocolMessage?.key?.id ?? msg.key.id);
     const isGroup = remoteJid.endsWith('@g.us');
-    if (editedPayload && editedTargetId && this.automation && isGroup) {
+    if (editedPayload && editedTargetId && this.automation) {
       await this.handleEdit(sock, remoteJid, editedTargetId, editedPayload);
       if (protoMsg || rawMsgContent.editedMessage) return;
     }
@@ -888,15 +949,15 @@ export class BaileysAdapter implements MessagingAdapter {
     const senderName = msg.pushName || senderPhone;
     const isOwner = this.isBotOwner(senderPhone);
 
-    // 3. Auto-Read incoming messages when enabled
+    // 3. Auto-Read incoming messages (non-blocking so caching/anti-delete/anti-edit never stalls)
     if (upsertType === 'notify' && rootState?.autoread && !msg.key.fromMe) {
-      await sock.readMessages([msg.key]).catch(() => {});
+      void sock.readMessages([msg.key]).catch(() => {});
     }
 
     const textBody = extractTextFromWAMessage(rawMsgContent);
     const ctxInfo = getContextInfo(unwrapped);
 
-    // 4. Download attached or quoted image/media for command execution & antidelete cache
+    // 4. Identify media metadata & cache text/metadata IMMEDIATELY before any network download
     let mediaBase64: string | undefined;
     let cachedMediaType: CachedWaMessage['mediaType'];
     let cachedMime: string | undefined;
@@ -920,6 +981,29 @@ export class BaileysAdapter implements MessagingAdapter {
       cachedFileName = unwrapped.documentMessage.fileName ?? 'document';
     }
 
+    const baseCachedMsg: CachedWaMessage | null =
+      this.automation && msg.key.id
+        ? {
+            id: msg.key.id,
+            chatId: remoteJid,
+            senderJid: participantJid,
+            senderAltJid: participantAltJid,
+            senderPhone,
+            senderName,
+            isGroup,
+            fromMe: Boolean(msg.key.fromMe),
+            text: textBody,
+            mediaType: cachedMediaType,
+            mimeType: cachedMime,
+            fileName: cachedFileName,
+            timestamp: Date.now(),
+            rawMessage: msg,
+          }
+        : null;
+    if (this.automation && baseCachedMsg) {
+      this.automation.cacheMessage(this.namespace, baseCachedMsg);
+    }
+
     let mediaBuffer: Buffer | undefined;
     if (
       unwrapped?.imageMessage ||
@@ -934,10 +1018,23 @@ export class BaileysAdapter implements MessagingAdapter {
       if (mediaBuffer && (unwrapped.imageMessage || unwrapped.stickerMessage)) {
         mediaBase64 = mediaBuffer.toString('base64');
       }
+      if (
+        this.automation &&
+        baseCachedMsg &&
+        mediaBuffer &&
+        mediaBuffer.byteLength <= MAX_CACHE_MEDIA_BYTES
+      ) {
+        const latest = this.automation.getCachedMessage(this.namespace, remoteJid, baseCachedMsg.id);
+        this.automation.cacheMessage(this.namespace, {
+          ...baseCachedMsg,
+          text: latest?.text ?? baseCachedMsg.text,
+          mediaBufferB64: mediaBuffer.toString('base64'),
+        });
+      }
     }
 
-    // If current msg has no media but quotes a message with media, extract quoted media too!
-    if (upsertType === 'notify' && !mediaBase64 && ctxInfo?.quotedMessage) {
+    // If current msg has no media but quotes a message with media, extract quoted media for command execution
+    if (upsertType === 'notify' && !mediaBase64 && textBody.trim() && ctxInfo?.quotedMessage) {
       const qm = unwrapWaMessageContent(ctxInfo.quotedMessage);
       if (qm?.imageMessage || qm?.stickerMessage || qm?.videoMessage || qm?.audioMessage) {
         const fakeQuoted = {
@@ -957,44 +1054,33 @@ export class BaileysAdapter implements MessagingAdapter {
       }
     }
 
-    // 5. Cache incoming/outgoing message for anti-delete & anti-edit
-    if (this.automation && msg.key.id) {
-      this.automation.cacheMessage(this.namespace, {
-        id: msg.key.id,
-        chatId: remoteJid,
-        senderJid: participantJid,
-        senderAltJid: participantAltJid,
-        senderPhone,
-        senderName,
-        isGroup,
-        fromMe: Boolean(msg.key.fromMe),
-        text: textBody,
-        mediaType: cachedMediaType,
-        mediaBufferB64:
-          mediaBuffer && mediaBuffer.byteLength <= MAX_CACHE_MEDIA_BYTES
-            ? mediaBuffer.toString('base64')
-            : undefined,
-        mimeType: cachedMime,
-        fileName: cachedFileName,
-        timestamp: Date.now(),
-        rawMessage: msg,
-      });
-    }
+    // 5. (Cache already persisted pre-download and enriched with mediaBufferB64 above)
 
-    if (upsertType !== 'notify') return;
-
-    // 5b. Group Anti View-Once (supports !fromMe and fromMe, nested wrappers, image/video/audio)
+    // 5b. Group Anti View-Once (supports !fromMe and fromMe via notify or recent append, nested wrappers, image/video/audio)
     const isViewOnce = hasViewOnceWrapper(rawMsgContent);
-    if (this.automation && isGroup && isViewOnce) {
+    const allowViewOnceUpsert =
+      upsertType === 'notify' ||
+      (upsertType === 'append' &&
+        Boolean(msg.key.fromMe && isViewOnce && this.isRecentForSelfCache(msg)));
+
+    if (this.automation && isGroup && isViewOnce && allowViewOnceUpsert) {
       const grp = await this.automation.getGroupState(this.namespace, remoteJid);
       if (grp.antiviewonce) {
         if (!mediaBuffer) {
-          if (process.env.NODE_ENV !== 'test') {
-            console.info(
-              `[SPY:AntiViewOnce] View-Once detected but mediaBuffer missing (${this.namespace}): chat=${remoteJid} sender=${senderPhone}`,
+          if (this.recordBoundedId(this.failedViewOnceIds, msg.key.id)) {
+            if (process.env.NODE_ENV !== 'test') {
+              console.info(
+                `[SPY:AntiViewOnce] View-Once detected but mediaBuffer missing (${this.namespace}): chat=${remoteJid} sender=${senderPhone}`,
+              );
+            }
+            await this.notifyViewOnceFailure(
+              sock,
+              remoteJid,
+              senderPhone,
+              'Payload View-Once diterima tetapi unduhan/dekripsi media dari CDN WhatsApp gagal (mediaKey kedaluwarsa atau media kosong).',
             );
           }
-        } else {
+        } else if (this.recordBoundedId(this.processedViewOnceIds, msg.key.id)) {
           const baseCaption = `👁️ *Anti View-Once* (dari @${senderPhone})${textBody ? `\n${textBody}` : ''}`;
           if (unwrapped?.imageMessage) {
             const sent = await sock.sendMessage(remoteJid, {
@@ -1026,6 +1112,8 @@ export class BaileysAdapter implements MessagingAdapter {
         }
       }
     }
+
+    if (upsertType !== 'notify') return;
 
     // 6. Group real-time automations (captcha, moderation, stats, afk, auto-list)
     if (this.automation && isGroup && !msg.key.fromMe) {
@@ -1363,6 +1451,41 @@ export class BaileysAdapter implements MessagingAdapter {
       provider: 'baileys',
       dryRun: false,
     };
+  }
+
+  private recordBoundedId(set: Set<string>, id?: string | null, max = 500): boolean {
+    if (!id) return true;
+    if (set.has(id)) return false;
+    set.add(id);
+    if (set.size > max) {
+      const oldest = set.values().next().value;
+      if (oldest) set.delete(oldest);
+    }
+    return true;
+  }
+
+  private async notifyViewOnceFailure(
+    sock: WASocket,
+    groupId: string,
+    senderPhone: string,
+    reason: string,
+  ): Promise<void> {
+    if (!this.automation) return;
+    const grp = await this.automation.getGroupState(this.namespace, groupId);
+    if (!grp.antiviewonce) return;
+
+    const targetJid = this.getSelfRecoveryJid(sock);
+    if (!targetJid) return;
+
+    const meta = await sock.groupMetadata(groupId).catch(() => null);
+    const groupLabel = meta?.subject ? `${meta.subject} (${groupId})` : groupId;
+    const sent = await sock.sendMessage(targetJid, {
+      text: [
+        `👁️ *[Anti View-Once]* Media View-Once terdeteksi di *${groupLabel}* (pengirim: +${senderPhone}), tetapi tidak dapat dibuka/dikirim ulang.`,
+        `📌 *Alasan:* ${reason}`,
+      ].join('\n'),
+    });
+    this.trackSentId(sent?.key.id);
   }
 
   async markAsRead(messageId: string, remoteJid?: string, participant?: string): Promise<void> {

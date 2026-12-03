@@ -123,6 +123,7 @@ export interface GlobalBotSettingsState {
   anticall: boolean;
   readsw: boolean;
   antideletepc: boolean;
+  antieditpc?: boolean;
   antideleteself: boolean;
   markonline: boolean;
   onlygroup: boolean;

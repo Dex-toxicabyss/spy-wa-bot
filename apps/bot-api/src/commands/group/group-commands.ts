@@ -69,13 +69,23 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     return msg;
   }
 
+  const rootState = await automation.getState(ns);
+
   if (!targetJid.endsWith('@g.us')) {
+    if (name === 'antiedit' && ctx.isOwner) {
+      const currentPcEdit = rootState.antieditpc ?? rootState.antideletepc;
+      const nextVal = parseToggle(args[0], currentPcEdit);
+      rootState.antieditpc = nextVal;
+      await automation.persistState(ns);
+      const msg = `✏️ *Anti-Edit Chat Pribadi* sekarang: *${nextVal ? 'AKTIF ✅' : 'NONAKTIF ⛔'}*.`;
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
     const msg = `👥 Perintah *${prefix}${name}* hanya dapat digunakan di dalam obrolan grup WhatsApp.`;
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
-  const rootState = await automation.getState(ns);
   const grp = await automation.getGroupState(ns, targetJid);
 
   // 1. Table-driven boolean flag toggles (antidelete, antiedit, antilink, welcome, mute, etc.)
