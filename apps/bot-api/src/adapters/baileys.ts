@@ -523,8 +523,15 @@ export class BaileysAdapter implements MessagingAdapter {
   ): Promise<void> {
     if (!this.automation) return;
 
-    const cached = this.automation.getCachedMessage(this.namespace, chatId, targetId);
-    if (!cached) return;
+    const cached = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
+    if (!cached) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.info(
+          `[SPY:AntiDelete] Revoke miss (${this.namespace}): chat=${chatId} targetId=${targetId} actor=${actorJid}`,
+        );
+      }
+      return;
+    }
     if (!this.automation.markRevokeHandled(this.namespace, targetId)) return;
 
     const rootState = await this.automation.getState(this.namespace);
@@ -540,6 +547,12 @@ export class BaileysAdapter implements MessagingAdapter {
     const shouldReplayInChat =
       (!cached.fromMe && (cached.isGroup ? Boolean(grp?.antidelete) : rootState.antideletepc)) ||
       (cached.fromMe && cached.isGroup && deletedByOtherAdmin && Boolean(grp?.antidelete));
+
+    if (process.env.NODE_ENV !== 'test') {
+      console.info(
+        `[SPY:AntiDelete] Revoke hit (${this.namespace}): chat=${chatId} targetId=${targetId} cachedFromMe=${cached.fromMe} grpAntiDelete=${Boolean(grp?.antidelete)} selfBackup=${rootState.antideleteself} deletedByOtherAdmin=${deletedByOtherAdmin} replayInChat=${shouldReplayInChat}`,
+      );
+    }
 
     if (shouldReplayInChat) {
       const mentions =
@@ -762,12 +775,14 @@ export class BaileysAdapter implements MessagingAdapter {
     const protoMsg = rawMsgContent.protocolMessage ?? unwrapped?.protocolMessage;
     if (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) {
       const targetParticipant = protoMsg.key.participant ?? '';
-      const actorJid = msg.participant ?? msg.key.participant ?? remoteJid;
+      const actorJid =
+        protoMsg.invokerJid ?? msg.participant ?? msg.key.participant ?? remoteJid;
       const actorAltJid = msg.key.participantAlt;
       const isAdminRevoke = Boolean(
-        targetParticipant &&
-          actorJid !== remoteJid &&
-          !this.isSameIdentity(actorJid, actorAltJid, targetParticipant, undefined),
+        protoMsg.invokerJid ||
+          (targetParticipant &&
+            actorJid !== remoteJid &&
+            !this.isSameIdentity(actorJid, actorAltJid, targetParticipant, undefined)),
       );
       await this.handleRevoke(
         sock,

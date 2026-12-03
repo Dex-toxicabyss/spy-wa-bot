@@ -1022,5 +1022,38 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[1].text.includes('Pesan disappearing yang dihapus admin'),
       ),
     ).toBe(true);
+
+    // 7. protocolMessage.invokerJid on Admin Delete attributes admin even when key.participant matches sender
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'invoker_msg_1', fromMe: true },
+        message: { conversation: 'Nmenu yang dihapus pakai invokerJid' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'rev_invoker_1', fromMe: false },
+        message: {
+          protocolMessage: {
+            key: { remoteJid: gid, id: 'invoker_msg_1', fromMe: true },
+            invokerJid: otherAdminJid,
+            type: 0,
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
+          c[1].text.includes('Nmenu yang dihapus pakai invokerJid'),
+      ),
+    ).toBe(true);
   });
 });

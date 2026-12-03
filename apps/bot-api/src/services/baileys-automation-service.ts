@@ -298,6 +298,10 @@ export class BaileysAutomationService {
     }
   }
 
+  private redisMsgKey(ns: string, chatId: string, messageId: string): string {
+    return `spy:msgcache:${ns}:${chatId}:${messageId}`;
+  }
+
   cacheMessage(namespace: string, msg: CachedWaMessage): void {
     const key = `${namespace}:${msg.chatId}:${msg.id}`;
     this.messageCache.set(key, msg);
@@ -305,10 +309,57 @@ export class BaileysAutomationService {
       const oldest = this.messageCache.keys().next().value;
       if (oldest) this.messageCache.delete(oldest);
     }
+
+    if (this.redis) {
+      const compact: CachedWaMessage = {
+        id: msg.id,
+        chatId: msg.chatId,
+        senderJid: msg.senderJid,
+        senderAltJid: msg.senderAltJid,
+        senderPhone: msg.senderPhone,
+        senderName: msg.senderName,
+        isGroup: msg.isGroup,
+        fromMe: msg.fromMe,
+        text: msg.text,
+        mediaType: msg.mediaType,
+        mediaBufferB64:
+          msg.mediaBufferB64 && msg.mediaBufferB64.length <= 180_000
+            ? msg.mediaBufferB64
+            : undefined,
+        mimeType: msg.mimeType,
+        fileName: msg.fileName,
+        timestamp: msg.timestamp,
+      };
+      void this.redis
+        .set(this.redisMsgKey(namespace, msg.chatId, msg.id), JSON.stringify(compact), 'EX', 86_400)
+        .catch(() => {});
+    }
   }
 
   getCachedMessage(namespace: string, chatId: string, messageId: string): CachedWaMessage | null {
     return this.messageCache.get(`${namespace}:${chatId}:${messageId}`) ?? null;
+  }
+
+  async getCachedMessageAsync(
+    namespace: string,
+    chatId: string,
+    messageId: string,
+  ): Promise<CachedWaMessage | null> {
+    const ramHit = this.getCachedMessage(namespace, chatId, messageId);
+    if (ramHit) return ramHit;
+    if (!this.redis) return null;
+
+    const raw = await this.redis
+      .get(this.redisMsgKey(namespace, chatId, messageId))
+      .catch(() => null);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as CachedWaMessage;
+      this.messageCache.set(`${namespace}:${chatId}:${messageId}`, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
   }
 
   markRevokeHandled(namespace: string, messageId: string): boolean {
