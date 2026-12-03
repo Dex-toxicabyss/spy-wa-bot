@@ -7,6 +7,7 @@ import makeWASocket, {
   DisconnectReason,
   type WASocket,
   type WAMessage,
+  type proto,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
@@ -15,6 +16,10 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
+import type {
+  BaileysAutomationService,
+  CachedWaMessage,
+} from '../services/baileys-automation-service.js';
 import type { AdapterSendResult, MediaUploadResult, MessagingAdapter } from './types.js';
 
 export interface BaileysInboundEvent {
@@ -24,6 +29,7 @@ export interface BaileysInboundEvent {
   messageText: string;
   waMessageId?: string;
   mediaBase64?: string;
+  quotedText?: string;
   isGroup: boolean;
   rawMessage: WAMessage;
 }
@@ -31,8 +37,55 @@ export interface BaileysInboundEvent {
 export interface BaileysAdapterOptions {
   authDir: string;
   adapterMode: 'cloud' | 'baileys' | 'both';
+  namespace?: string;
+  automation?: BaileysAutomationService;
+  ownerNumbers?: () => string[];
   maxUnlinkedQrCycles?: number;
   onMessage: (event: BaileysInboundEvent) => Promise<void>;
+}
+
+const MAX_CACHE_MEDIA_BYTES = 2 * 1024 * 1024;
+
+function unwrapMessageContent(
+  msg?: proto.IMessage | null,
+): proto.IMessage | null | undefined {
+  if (!msg) return msg;
+  if (msg.ephemeralMessage?.message) return unwrapMessageContent(msg.ephemeralMessage.message);
+  if (msg.viewOnceMessage?.message) return unwrapMessageContent(msg.viewOnceMessage.message);
+  if (msg.viewOnceMessageV2?.message) return unwrapMessageContent(msg.viewOnceMessageV2.message);
+  if (msg.viewOnceMessageV2Extension?.message) {
+    return unwrapMessageContent(msg.viewOnceMessageV2Extension.message);
+  }
+  if (msg.editedMessage?.message) return unwrapMessageContent(msg.editedMessage.message);
+  return msg;
+}
+
+export function extractTextFromWAMessage(msg?: proto.IMessage | null): string {
+  const m = unwrapMessageContent(msg);
+  if (!m) return '';
+  return (
+    m.conversation ??
+    m.extendedTextMessage?.text ??
+    m.imageMessage?.caption ??
+    m.videoMessage?.caption ??
+    m.documentMessage?.caption ??
+    m.buttonsResponseMessage?.selectedButtonId ??
+    m.listResponseMessage?.singleSelectReply?.selectedRowId ??
+    m.templateButtonReplyMessage?.selectedId ??
+    ''
+  );
+}
+
+function getContextInfo(m?: proto.IMessage | null) {
+  if (!m) return undefined;
+  return (
+    m.extendedTextMessage?.contextInfo ??
+    m.imageMessage?.contextInfo ??
+    m.videoMessage?.contextInfo ??
+    m.stickerMessage?.contextInfo ??
+    m.audioMessage?.contextInfo ??
+    m.documentMessage?.contextInfo
+  );
 }
 
 export class BaileysAdapter implements MessagingAdapter {
@@ -41,6 +94,9 @@ export class BaileysAdapter implements MessagingAdapter {
 
   private readonly authDir: string;
   private readonly adapterMode: 'cloud' | 'baileys' | 'both';
+  private readonly namespace: string;
+  private readonly automation?: BaileysAutomationService;
+  private readonly ownerNumbers?: () => string[];
   private readonly maxUnlinkedQrCycles?: number;
   private readonly onMessage: (event: BaileysInboundEvent) => Promise<void>;
   private readonly logger = pino({ level: 'silent' });
@@ -60,6 +116,9 @@ export class BaileysAdapter implements MessagingAdapter {
   constructor(options: BaileysAdapterOptions) {
     this.authDir = path.resolve(options.authDir);
     this.adapterMode = options.adapterMode;
+    this.namespace = options.namespace ?? 'main';
+    this.automation = options.automation;
+    this.ownerNumbers = options.ownerNumbers;
     this.maxUnlinkedQrCycles = options.maxUnlinkedQrCycles;
     this.onMessage = options.onMessage;
   }
@@ -89,6 +148,11 @@ export class BaileysAdapter implements MessagingAdapter {
     return base.split(':')[0]?.replace(/\D/g, '') || jid;
   }
 
+  private isBotOwner(phone: string): boolean {
+    const owners = this.ownerNumbers ? this.ownerNumbers() : [];
+    return owners.includes(phone);
+  }
+
   private trackSentId(id?: string | null): void {
     if (!id) return;
     this.sentMessageIds.add(id);
@@ -99,11 +163,15 @@ export class BaileysAdapter implements MessagingAdapter {
   }
 
   private cleanupSocket(sock: WASocket | null): void {
+    this.automation?.unregisterSender(this.namespace);
     if (!sock) return;
     try {
       sock.ev.removeAllListeners('connection.update');
       sock.ev.removeAllListeners('creds.update');
       sock.ev.removeAllListeners('messages.upsert');
+      sock.ev.removeAllListeners('messages.update');
+      sock.ev.removeAllListeners('group-participants.update');
+      sock.ev.removeAllListeners('call');
       sock.end(undefined);
     } catch {
       // ignore cleanup failures
@@ -166,7 +234,8 @@ export class BaileysAdapter implements MessagingAdapter {
             this.intentionallyClosed = true;
             this.status = 'disconnected';
             this.qrDataUrl = null;
-            this.lastError = 'QR kedaluwarsa karena belum di-scan. Klik Connect & Generate QR untuk membuat QR baru.';
+            this.lastError =
+              'QR kedaluwarsa karena belum di-scan. Klik Connect & Generate QR untuk membuat QR baru.';
             this.cleanupSocket(sock);
             this.sock = null;
             return;
@@ -189,12 +258,39 @@ export class BaileysAdapter implements MessagingAdapter {
           console.log(
             `[SPY WA • Baileys] Terhubung sebagai ${this.connectedUser.name ?? this.connectedUser.id}`,
           );
+
+          if (this.automation) {
+            const rootState = await this.automation.getState(this.namespace);
+            await sock
+              .sendPresenceUpdate(rootState.markonline ? 'available' : 'unavailable')
+              .catch(() => {});
+
+            this.automation.registerSender(this.namespace, async (chatId, text) => {
+              const sent = await sock.sendMessage(this.toJid(chatId), { text });
+              this.trackSentId(sent?.key.id);
+            });
+
+            this.automation.registerGroupController(
+              this.namespace,
+              async (groupId, open, announcementText) => {
+                await sock.groupSettingUpdate(
+                  groupId,
+                  open ? 'not_announcement' : 'announcement',
+                );
+                if (announcementText) {
+                  const sent = await sock.sendMessage(groupId, { text: announcementText });
+                  this.trackSentId(sent?.key.id);
+                }
+              },
+            );
+          }
         }
 
         if (update.connection === 'close') {
           const statusCode = (update.lastDisconnect?.error as { output?: { statusCode?: number } })
             ?.output?.statusCode;
           this.connectedUser = null;
+          this.automation?.unregisterSender(this.namespace);
 
           if (this.intentionallyClosed) {
             this.status = 'disconnected';
@@ -204,7 +300,8 @@ export class BaileysAdapter implements MessagingAdapter {
           if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
             this.status = 'disconnected';
             this.qrDataUrl = null;
-            this.lastError = 'Sesi WhatsApp keluar (logged out). Klik Connect & Generate QR untuk tautkan ulang.';
+            this.lastError =
+              'Sesi WhatsApp keluar (logged out). Klik Connect & Generate QR untuk tautkan ulang.';
             await fs.rm(this.authDir, { recursive: true, force: true }).catch(() => {});
             return;
           }
@@ -220,9 +317,46 @@ export class BaileysAdapter implements MessagingAdapter {
       });
 
       sock.ev.on('messages.upsert', async ({ messages, type }) => {
-        if (this.connectionGeneration !== generation || type !== 'notify') return;
+        if (this.connectionGeneration !== generation) return;
         for (const msg of messages) {
-          await this.handleUpsertMessage(msg);
+          await this.handleUpsertMessage(sock, msg, type).catch(() => {});
+        }
+      });
+
+      sock.ev.on('messages.update', async (updates) => {
+        if (this.connectionGeneration !== generation || !this.automation) return;
+        for (const u of updates) {
+          const chatId = u.key.remoteJid;
+          const targetMsgId = u.key.id;
+          if (!chatId || !targetMsgId) continue;
+          const stubRevoked = u.update.messageStubType === 68 || u.update.message === null;
+          if (stubRevoked) {
+            await this.handleRevoke(sock, chatId, targetMsgId, u.key.participant ?? chatId).catch(
+              () => {},
+            );
+          }
+        }
+      });
+
+      sock.ev.on('group-participants.update', async (ev) => {
+        if (this.connectionGeneration !== generation || !this.automation) return;
+        await this.handleGroupParticipantsUpdate(sock, ev).catch(() => {});
+      });
+
+      sock.ev.on('call', async (calls) => {
+        if (this.connectionGeneration !== generation || !this.automation) return;
+        const rootState = await this.automation.getState(this.namespace);
+        if (!rootState.anticall) return;
+        for (const call of calls) {
+          if (call.status === 'offer') {
+            await sock.rejectCall(call.id, call.from).catch(() => {});
+            const sent = await sock
+              .sendMessage(call.from, {
+                text: '📵 Panggilan suara/video otomatis ditolak karena fitur *Anti-Call* aktif.',
+              })
+              .catch(() => undefined);
+            this.trackSentId(sent?.key.id);
+          }
         }
       });
     } catch (err) {
@@ -232,52 +366,557 @@ export class BaileysAdapter implements MessagingAdapter {
     }
   }
 
-  private async handleUpsertMessage(msg: WAMessage): Promise<void> {
-    const remoteJid = msg.key.remoteJid;
-    if (!remoteJid || remoteJid === 'status@broadcast') return;
-    if (msg.key.id && this.sentMessageIds.has(msg.key.id)) return;
-    if (!msg.message) return;
+  private async handleRevoke(
+    sock: WASocket,
+    chatId: string,
+    targetId: string,
+    actorJid: string,
+  ): Promise<void> {
+    if (!this.automation) return;
+    if (!this.automation.markRevokeHandled(this.namespace, targetId)) return;
 
-    const m = msg.message;
-    const textBody =
-      m.conversation ??
-      m.extendedTextMessage?.text ??
-      m.imageMessage?.caption ??
-      m.videoMessage?.caption ??
-      m.buttonsResponseMessage?.selectedButtonId ??
-      m.listResponseMessage?.singleSelectReply?.selectedRowId ??
-      '';
+    const cached = this.automation.getCachedMessage(this.namespace, chatId, targetId);
+    if (!cached || cached.fromMe) return;
+
+    const rootState = await this.automation.getState(this.namespace);
+    if (cached.isGroup) {
+      const grp = await this.automation.getGroupState(this.namespace, chatId);
+      if (!grp.antidelete) return;
+    } else if (!rootState.antideletepc) {
+      return;
+    }
+
+    const senderTag = `@${cached.senderPhone}`;
+    const actorMention = actorJid.includes('@') ? actorJid : cached.senderJid;
+    const header = [
+      `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
+      `• Pengirim: ${senderTag} (${cached.senderName})`,
+      cached.text ? `• Isi Pesan:\n${cached.text}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    if (cached.mediaBufferB64 && cached.mediaType) {
+      const buf = Buffer.from(cached.mediaBufferB64, 'base64');
+      if (cached.mediaType === 'image') {
+        const sent = await sock.sendMessage(chatId, {
+          image: buf,
+          caption: header,
+          mentions: [actorMention],
+        });
+        this.trackSentId(sent?.key.id);
+        return;
+      }
+      if (cached.mediaType === 'video') {
+        const sent = await sock.sendMessage(chatId, {
+          video: buf,
+          caption: header,
+          mentions: [actorMention],
+        });
+        this.trackSentId(sent?.key.id);
+        return;
+      }
+      if (cached.mediaType === 'sticker') {
+        const s1 = await sock.sendMessage(chatId, { text: header, mentions: [actorMention] });
+        this.trackSentId(s1?.key.id);
+        const s2 = await sock.sendMessage(chatId, { sticker: buf });
+        this.trackSentId(s2?.key.id);
+        return;
+      }
+      if (cached.mediaType === 'audio') {
+        const s1 = await sock.sendMessage(chatId, { text: header, mentions: [actorMention] });
+        this.trackSentId(s1?.key.id);
+        const s2 = await sock.sendMessage(chatId, {
+          audio: buf,
+          mimetype: cached.mimeType ?? 'audio/mp4',
+        });
+        this.trackSentId(s2?.key.id);
+        return;
+      }
+      const sDoc = await sock.sendMessage(chatId, {
+        document: buf,
+        mimetype: cached.mimeType ?? 'application/octet-stream',
+        fileName: cached.fileName ?? 'deleted-file',
+        caption: header,
+        mentions: [actorMention],
+      });
+      this.trackSentId(sDoc?.key.id);
+      return;
+    }
+
+    const sent = await sock.sendMessage(chatId, {
+      text: header || `🗑️ *ANTI-DELETE*: Pesan ditarik oleh ${senderTag}.`,
+      mentions: [actorMention],
+    });
+    this.trackSentId(sent?.key.id);
+  }
+
+  private async handleGroupParticipantsUpdate(
+    sock: WASocket,
+    ev: { id: string; participants: Array<string | { id: string }>; action: string; author?: string },
+  ): Promise<void> {
+    if (!this.automation) return;
+    const groupId = ev.id;
+    const rootState = await this.automation.getState(this.namespace);
+    const grp = await this.automation.getGroupState(this.namespace, groupId);
+    const meta = await sock.groupMetadata(groupId).catch(() => null);
+    const groupName = meta?.subject ?? 'Grup';
+
+    for (const rawParticipant of ev.participants) {
+      const pJid =
+        typeof rawParticipant === 'string'
+          ? rawParticipant
+          : (rawParticipant as { id: string }).id;
+      const phone = this.extractPhone(pJid);
+
+      if (ev.action === 'add') {
+        if (rootState.blacklistGlobal.includes(phone) || grp.blacklist.includes(phone)) {
+          await sock.groupParticipantsUpdate(groupId, [pJid], 'remove').catch(() => {});
+          const sent = await sock.sendMessage(groupId, {
+            text: `⛔ @${phone} otomatis dikeluarkan karena berada dalam daftar blacklist.`,
+            mentions: [pJid],
+          });
+          this.trackSentId(sent?.key.id);
+          continue;
+        }
+
+        if (grp.antiluar && !phone.startsWith('62')) {
+          await sock.groupParticipantsUpdate(groupId, [pJid], 'remove').catch(() => {});
+          const sent = await sock.sendMessage(groupId, {
+            text: `🌏 @${phone} ditolak oleh *Anti-Luar* (hanya menerima nomor Indonesia +62).`,
+            mentions: [pJid],
+          });
+          this.trackSentId(sent?.key.id);
+          continue;
+        }
+
+        if (grp.captchaEnabled) {
+          const cap = this.automation.setPendingCaptcha(this.namespace, groupId, pJid);
+          const sent = await sock.sendMessage(groupId, {
+            text: `🔐 *Verifikasi Anggota Baru*\nHalo @${phone}! Ketik kode \`${cap.code}\` dalam 90 detik agar tidak dikeluarkan otomatis.`,
+            mentions: [pJid],
+          });
+          this.trackSentId(sent?.key.id);
+          const timeoutTimer = setTimeout(() => {
+            const stillPending = this.automation?.getPendingCaptcha(this.namespace, groupId, pJid);
+            if (stillPending) {
+              this.automation?.clearPendingCaptcha(this.namespace, groupId, pJid);
+              void sock.groupParticipantsUpdate(groupId, [pJid], 'remove').catch(() => {});
+            }
+          }, 90_000);
+          timeoutTimer.unref();
+        }
+
+        if (grp.welcome) {
+          const rendered = grp.welcomeMsg
+            .replaceAll('@user', `@${phone}`)
+            .replaceAll('@group', groupName);
+          const sent = await sock.sendMessage(groupId, { text: rendered, mentions: [pJid] });
+          this.trackSentId(sent?.key.id);
+        }
+      } else if (ev.action === 'remove' && grp.goodbye) {
+        const rendered = grp.byeMsg
+          .replaceAll('@user', `@${phone}`)
+          .replaceAll('@group', groupName);
+        const sent = await sock.sendMessage(groupId, { text: rendered, mentions: [pJid] });
+        this.trackSentId(sent?.key.id);
+      } else if (ev.action === 'promote' && grp.promotedetector) {
+        const sent = await sock.sendMessage(groupId, {
+          text: `⬆️ *Promote Detector:* @${phone} diangkat menjadi admin grup!`,
+          mentions: [pJid],
+        });
+        this.trackSentId(sent?.key.id);
+      } else if (ev.action === 'demote') {
+        if (grp.demotedetector) {
+          const sent = await sock.sendMessage(groupId, {
+            text: `⬇️ *Demote Detector:* Jabatan admin @${phone} telah dicabut.`,
+            mentions: [pJid],
+          });
+          this.trackSentId(sent?.key.id);
+        }
+        if (grp.antikudeta && ev.author) {
+          const actorPhone = this.extractPhone(ev.author);
+          const botPhone = this.connectedUser?.id ? this.extractPhone(this.connectedUser.id) : '';
+          if (
+            actorPhone !== botPhone &&
+            !this.isBotOwner(actorPhone) &&
+            !grp.whitelistkudeta.includes(actorPhone)
+          ) {
+            const count = this.automation.recordAdminDemote(this.namespace, groupId, ev.author);
+            if (count >= 2) {
+              await sock.groupParticipantsUpdate(groupId, [ev.author], 'demote').catch(() => {});
+              const sent = await sock.sendMessage(groupId, {
+                text: `🛡️ *Anti-Kudeta:* Admin @${actorPhone} diturunkan karena mencabut admin lain secara beruntun!`,
+                mentions: [ev.author],
+              });
+              this.trackSentId(sent?.key.id);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private async handleUpsertMessage(
+    sock: WASocket,
+    msg: WAMessage,
+    upsertType: string,
+  ): Promise<void> {
+    const remoteJid = msg.key.remoteJid;
+    if (!remoteJid) return;
+    if (msg.key.id && this.sentMessageIds.has(msg.key.id)) return;
+
+    const rootState = this.automation ? await this.automation.getState(this.namespace) : null;
+
+    if (remoteJid === 'status@broadcast') {
+      if (rootState?.readsw && !msg.key.fromMe) {
+        await sock.readMessages([msg.key]).catch(() => {});
+      }
+      return;
+    }
+
+    const rawMsgContent = msg.message;
+    if (!rawMsgContent) return;
+
+    // 1. Detect Revoke (protocolMessage.type === 0)
+    const protoMsg = rawMsgContent.protocolMessage;
+    if (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) {
+      await this.handleRevoke(
+        sock,
+        remoteJid,
+        protoMsg.key.id,
+        msg.key.participant ?? remoteJid,
+      );
+      return;
+    }
+
+    // 2. Detect Message Edit (protocolMessage.type === 14 or editedMessage)
+    const editedPayload =
+      protoMsg?.type === 14 ? protoMsg.editedMessage : rawMsgContent.editedMessage?.message;
+    const editedTargetId = protoMsg?.type === 14 ? protoMsg.key?.id : msg.key.id;
+    const isGroup = remoteJid.endsWith('@g.us');
+    if (editedPayload && editedTargetId && this.automation && isGroup) {
+      const grp = await this.automation.getGroupState(this.namespace, remoteJid);
+      if (grp.antiedit) {
+        const oldCached = this.automation.getCachedMessage(this.namespace, remoteJid, editedTargetId);
+        const newText = extractTextFromWAMessage(editedPayload);
+        if (oldCached && oldCached.text && newText && oldCached.text !== newText) {
+          const sent = await sock.sendMessage(remoteJid, {
+            text: `✏️ *ANTI-EDIT GRUP*\n• Pengirim: @${oldCached.senderPhone}\n• Pesan Asli: "${oldCached.text}"\n• Diedit Menjadi: "${newText}"`,
+            mentions: [oldCached.senderJid],
+          });
+          this.trackSentId(sent?.key.id);
+          oldCached.text = newText;
+        }
+      }
+      if (protoMsg) return;
+    }
+
+    if (upsertType !== 'notify') return;
+
+    const participantJid = isGroup ? (msg.key.participant ?? remoteJid) : remoteJid;
+    const senderPhone = this.extractPhone(participantJid);
+    const senderName = msg.pushName || senderPhone;
+    const isOwner = this.isBotOwner(senderPhone);
+
+    // 3. Auto-Read incoming messages when enabled
+    if (rootState?.autoread && !msg.key.fromMe) {
+      await sock.readMessages([msg.key]).catch(() => {});
+    }
+
+    const unwrapped = unwrapMessageContent(rawMsgContent);
+    const textBody = extractTextFromWAMessage(rawMsgContent);
+    const ctxInfo = getContextInfo(unwrapped);
+
+    // 4. Download attached or quoted image/media for command execution & antidelete cache
+    let mediaBase64: string | undefined;
+    let cachedMediaType: CachedWaMessage['mediaType'];
+    let cachedMime: string | undefined;
+    let cachedFileName: string | undefined;
+
+    if (unwrapped?.imageMessage) {
+      cachedMediaType = 'image';
+      cachedMime = unwrapped.imageMessage.mimetype ?? 'image/jpeg';
+    } else if (unwrapped?.videoMessage) {
+      cachedMediaType = 'video';
+      cachedMime = unwrapped.videoMessage.mimetype ?? 'video/mp4';
+    } else if (unwrapped?.stickerMessage) {
+      cachedMediaType = 'sticker';
+      cachedMime = unwrapped.stickerMessage.mimetype ?? 'image/webp';
+    } else if (unwrapped?.audioMessage) {
+      cachedMediaType = 'audio';
+      cachedMime = unwrapped.audioMessage.mimetype ?? 'audio/mp4';
+    } else if (unwrapped?.documentMessage) {
+      cachedMediaType = 'document';
+      cachedMime = unwrapped.documentMessage.mimetype ?? 'application/octet-stream';
+      cachedFileName = unwrapped.documentMessage.fileName ?? 'document';
+    }
+
+    let mediaBuffer: Buffer | undefined;
+    if (
+      unwrapped?.imageMessage ||
+      unwrapped?.stickerMessage ||
+      unwrapped?.videoMessage ||
+      unwrapped?.audioMessage ||
+      unwrapped?.documentMessage
+    ) {
+      try {
+        const buf = await downloadMediaMessage(msg, 'buffer', {});
+        if (Buffer.isBuffer(buf)) {
+          mediaBuffer = buf;
+          if (unwrapped.imageMessage || unwrapped.stickerMessage) {
+            mediaBase64 = buf.toString('base64');
+          }
+        }
+      } catch {
+        // ignore download error
+      }
+    }
+
+    // If current msg has no media but quotes a message with media, extract quoted media too!
+    if (!mediaBase64 && ctxInfo?.quotedMessage) {
+      const qm = unwrapMessageContent(ctxInfo.quotedMessage);
+      if (qm?.imageMessage || qm?.stickerMessage) {
+        try {
+          const fakeQuoted = {
+            key: {
+              remoteJid,
+              id: ctxInfo.stanzaId ?? '',
+              participant: ctxInfo.participant ?? participantJid,
+            },
+            message: ctxInfo.quotedMessage,
+          } as WAMessage;
+          const qbuf = await downloadMediaMessage(fakeQuoted, 'buffer', {});
+          if (Buffer.isBuffer(qbuf)) {
+            mediaBase64 = qbuf.toString('base64');
+          }
+        } catch {
+          // ignore quoted download failure
+        }
+      }
+    }
+
+    // 5. Cache incoming message for anti-delete & anti-edit
+    if (this.automation && msg.key.id) {
+      this.automation.cacheMessage(this.namespace, {
+        id: msg.key.id,
+        chatId: remoteJid,
+        senderJid: participantJid,
+        senderPhone,
+        senderName,
+        isGroup,
+        fromMe: Boolean(msg.key.fromMe),
+        text: textBody,
+        mediaType: cachedMediaType,
+        mediaBufferB64:
+          mediaBuffer && mediaBuffer.byteLength <= MAX_CACHE_MEDIA_BYTES
+            ? mediaBuffer.toString('base64')
+            : undefined,
+        mimeType: cachedMime,
+        fileName: cachedFileName,
+        timestamp: Date.now(),
+        rawMessage: msg,
+      });
+    }
+
+    // 6. Group real-time automations (view-once, captcha, moderation, stats, afk, auto-list)
+    if (this.automation && isGroup && !msg.key.fromMe) {
+      const grp = await this.automation.getGroupState(this.namespace, remoteJid);
+
+      // View-Once unwrap in group
+      const isViewOnce = Boolean(
+        rawMsgContent.viewOnceMessage ||
+          rawMsgContent.viewOnceMessageV2 ||
+          rawMsgContent.viewOnceMessageV2Extension ||
+          unwrapped?.imageMessage?.viewOnce ||
+          unwrapped?.videoMessage?.viewOnce ||
+          unwrapped?.audioMessage?.viewOnce,
+      );
+      if (isViewOnce && grp.antiviewonce && mediaBuffer) {
+        if (unwrapped?.imageMessage) {
+          const sent = await sock.sendMessage(remoteJid, {
+            image: mediaBuffer,
+            caption: `👁️ *Anti View-Once* (dari @${senderPhone})`,
+            mentions: [participantJid],
+          });
+          this.trackSentId(sent?.key.id);
+        } else if (unwrapped?.videoMessage) {
+          const sent = await sock.sendMessage(remoteJid, {
+            video: mediaBuffer,
+            caption: `👁️ *Anti View-Once* (dari @${senderPhone})`,
+            mentions: [participantJid],
+          });
+          this.trackSentId(sent?.key.id);
+        }
+      }
+
+      // Captcha verification check
+      const pendingCap = this.automation.getPendingCaptcha(
+        this.namespace,
+        remoteJid,
+        participantJid,
+      );
+      if (pendingCap) {
+        if (textBody.trim().toUpperCase() === pendingCap.code) {
+          this.automation.clearPendingCaptcha(this.namespace, remoteJid, participantJid);
+          const sent = await sock.sendMessage(remoteJid, {
+            text: `✅ Verifikasi berhasil! Selamat datang di grup, @${senderPhone}.`,
+            mentions: [participantJid],
+          });
+          this.trackSentId(sent?.key.id);
+          return;
+        }
+      }
+
+      // Track member message stats
+      grp.memberLastActive[senderPhone] = Date.now();
+      if (grp.totalpesanEnabled) {
+        grp.memberMsgCounts[senderPhone] = (grp.memberMsgCounts[senderPhone] ?? 0) + 1;
+      }
+
+      // Moderation guards for non-owner members
+      if (!isOwner) {
+        const meta = await sock.groupMetadata(remoteJid).catch(() => null);
+        const senderIsAdmin = Boolean(
+          meta?.participants.find((p) => this.extractPhone(p.id) === senderPhone)?.admin,
+        );
+
+        if (!senderIsAdmin) {
+          let violation: string | null = null;
+          const lower = textBody.toLowerCase();
+
+          if (grp.antivirtex && textBody.length > 3500) {
+            violation = 'Pesan Virtex terlalu panjang';
+          } else if (grp.antilinkchannel && /whatsapp\.com\/channel\//i.test(textBody)) {
+            violation = 'Link Saluran WhatsApp dilarang (Anti-Link Channel)';
+          } else if (grp.antiwame && /(wa\.me\/|api\.whatsapp\.com\/send)/i.test(textBody)) {
+            violation = 'Link wa.me dilarang (Anti-WA.me)';
+          } else if (
+            grp.antilink &&
+            /(chat\.whatsapp\.com\/|https?:\/\/)/i.test(textBody)
+          ) {
+            violation = 'Mengirim tautan dilarang (Anti-Link)';
+          } else if (
+            (grp.antitoxic || grp.antibadword) &&
+            grp.badwords.some((w) => w && lower.includes(w.toLowerCase()))
+          ) {
+            violation = 'Menggunakan kata terlarang (Anti-Badword)';
+          } else if (grp.antitagall && (ctxInfo?.mentionedJid?.length ?? 0) >= 8) {
+            violation = 'Mention massal / hidetag dilarang (Anti-TagAll)';
+          } else if (grp.antitagsw && rawMsgContent.groupStatusMentionMessage) {
+            violation = 'Tag status grup dilarang (Anti-TagSW)';
+          } else if (grp.antisticker && unwrapped?.stickerMessage) {
+            violation = 'Stiker sedang dilarang di grup ini (Anti-Sticker)';
+          } else if (
+            grp.antispam &&
+            this.automation.recordSpamTick(this.namespace, remoteJid, senderPhone) >= 6
+          ) {
+            violation = 'Spam pesan beruntun (Anti-Spam)';
+          } else if (
+            grp.antibot &&
+            msg.key.id &&
+            (msg.key.id.startsWith('BAE5') || msg.key.id.startsWith('3EB0'))
+          ) {
+            violation = 'Terdeteksi memakai akun bot lain (Anti-Bot)';
+          }
+
+          if (violation) {
+            await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+            const prevWarns = grp.warnings[senderPhone] ?? 0;
+            const nextWarns = prevWarns + 1;
+            grp.warnings[senderPhone] = nextWarns;
+            await this.automation.persistState(this.namespace);
+            if (nextWarns >= grp.maxWarn) {
+              grp.warnings[senderPhone] = 0;
+              await sock.groupParticipantsUpdate(remoteJid, [participantJid], 'remove').catch(() => {});
+              const sent = await sock.sendMessage(remoteJid, {
+                text: `🚫 *@${senderPhone}* dikeluarkan karena melanggar *${violation}* (Warn ${nextWarns}/${grp.maxWarn}).`,
+                mentions: [participantJid],
+              });
+              this.trackSentId(sent?.key.id);
+            } else {
+              const sent = await sock.sendMessage(remoteJid, {
+                text: `⚠️ @${senderPhone}: *${violation}* (Warn ${nextWarns}/${grp.maxWarn}).`,
+                mentions: [participantJid],
+              });
+              this.trackSentId(sent?.key.id);
+            }
+            return;
+          }
+        }
+      }
+
+      // Check group bot disable / mute rules
+      if (grp.botDisabled && !isOwner) return;
+      if (grp.mute && !isOwner) {
+        const meta = await sock.groupMetadata(remoteJid).catch(() => null);
+        const senderIsAdmin = Boolean(
+          meta?.participants.find((p) => this.extractPhone(p.id) === senderPhone)?.admin,
+        );
+        if (!senderIsAdmin) return;
+      }
+
+      // Check AFK clear & mention notification
+      if (rootState?.afkUsers[senderPhone]) {
+        const afk = rootState.afkUsers[senderPhone];
+        delete rootState.afkUsers[senderPhone];
+        await this.automation.persistState(this.namespace);
+        const mins = Math.max(1, Math.round((Date.now() - afk.since) / 60_000));
+        const sent = await sock.sendMessage(remoteJid, {
+          text: `👋 @${senderPhone} kembali online setelah AFK ${mins} menit.`,
+          mentions: [participantJid],
+        });
+        this.trackSentId(sent?.key.id);
+      }
+      if (ctxInfo?.mentionedJid?.length && rootState) {
+        for (const mJid of ctxInfo.mentionedJid) {
+          const mPhone = this.extractPhone(mJid);
+          const afk = rootState.afkUsers[mPhone];
+          if (afk && mPhone !== senderPhone) {
+            const mins = Math.max(1, Math.round((Date.now() - afk.since) / 60_000));
+            const sent = await sock.sendMessage(remoteJid, {
+              text: `💤 @${mPhone} sedang AFK sejak ${mins} menit lalu (Alasan: ${afk.reason}).`,
+              mentions: [mJid],
+            });
+            this.trackSentId(sent?.key.id);
+          }
+        }
+      }
+
+      // Check group exact auto-respon !list items
+      const exactKey = textBody.trim().toLowerCase();
+      if (exactKey && grp.listRespon[exactKey]) {
+        const sent = await sock.sendMessage(remoteJid, { text: grp.listRespon[exactKey]! });
+        this.trackSentId(sent?.key.id);
+        return;
+      }
+    }
 
     if (msg.key.fromMe && !textBody.trim()) return;
     if (!textBody.trim()) return;
 
-    const isGroup = remoteJid.endsWith('@g.us');
-    const participantJid = isGroup ? (msg.key.participant ?? remoteJid) : remoteJid;
-    const senderPhone = this.extractPhone(participantJid);
-    const senderName = msg.pushName || senderPhone;
-
-    let mediaBase64: string | undefined;
-    if (m.imageMessage || m.stickerMessage) {
-      try {
-        const buffer = await downloadMediaMessage(msg, 'buffer', {});
-        if (Buffer.isBuffer(buffer)) {
-          mediaBase64 = buffer.toString('base64');
-        }
-      } catch {
-        // ignore media download error cleanly
-      }
+    // 7. Auto-typing UX indicator when enabled
+    if (rootState?.autotyping) {
+      await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
     }
 
-    await this.onMessage({
-      senderPhone,
-      senderName,
-      replyJid: remoteJid,
-      messageText: textBody,
-      waMessageId: msg.key.id ?? undefined,
-      mediaBase64,
-      isGroup,
-      rawMessage: msg,
-    });
+    try {
+      await this.onMessage({
+        senderPhone,
+        senderName,
+        replyJid: remoteJid,
+        messageText: textBody,
+        waMessageId: msg.key.id ?? undefined,
+        mediaBase64,
+        quotedText: ctxInfo?.quotedMessage ? extractTextFromWAMessage(ctxInfo.quotedMessage) : undefined,
+        isGroup,
+        rawMessage: msg,
+      });
+    } finally {
+      if (rootState?.autotyping) {
+        await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      }
+    }
   }
 
   async requestPairingCode(phoneNumber: string): Promise<string> {
@@ -291,8 +930,7 @@ export class BaileysAdapter implements MessagingAdapter {
     if (!this.sock) {
       throw new Error('Baileys socket belum siap.');
     }
-    const code = await this.sock.requestPairingCode(cleanPhone);
-    return code;
+    return this.sock.requestPairingCode(cleanPhone);
   }
 
   async logout(): Promise<void> {
@@ -443,7 +1081,10 @@ export class BaileysAdapter implements MessagingAdapter {
     };
   }
 
-  async markAsRead(): Promise<void> {
-    // Handled cleanly via socket when message key is present
+  async markAsRead(messageId: string, remoteJid?: string, participant?: string): Promise<void> {
+    if (!this.sock || this.status !== 'connected' || !remoteJid) return;
+    await this.sock
+      .readMessages([{ remoteJid, id: messageId, participant }])
+      .catch(() => {});
   }
 }

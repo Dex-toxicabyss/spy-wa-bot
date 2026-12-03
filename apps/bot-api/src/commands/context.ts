@@ -1,8 +1,9 @@
-import type { WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import type { BotConfigDto, CommandMetadata, QueueCounterDto } from '@spy/shared';
 import type { MessagingAdapter } from '../adapters/types.js';
 import type { AppEnv } from '../config/env.js';
 import type { AnonymousChatService } from '../services/anonymous-chat.js';
+import type { BaileysAutomationService } from '../services/baileys-automation-service.js';
 import type { DuelService } from '../services/duel-service.js';
 import type { GameEngine } from '../services/game-engine.js';
 import type { BotStore, BotUserRecord } from '../store/types.js';
@@ -57,6 +58,8 @@ export interface CommandExecutionContext {
   senderName: string;
   replyJid?: string;
   baileysSocket?: WASocket | null;
+  rawMessage?: WAMessage | null;
+  quotedText?: string;
   isOwner: boolean;
   messageId?: string;
   mediaId?: string;
@@ -64,6 +67,7 @@ export interface CommandExecutionContext {
   gameEngine: GameEngine;
   anonService: AnonymousChatService;
   queue: DispatchQueueController;
+  automation?: BaileysAutomationService;
   duelService?: DuelService;
   setAutoFarm?: (phone: string, enabled: boolean) => Promise<string>;
   downloaderQueue?: DownloaderQueueController;

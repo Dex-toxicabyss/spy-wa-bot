@@ -269,14 +269,14 @@ const GAME_COMMANDS = makeCloud('GAME', [
   { name: 'tebaklagukpop', description: 'Tebak judul lagu K-Pop populer.', limitCost: 1, cooldown: 4 },
   { name: 'tebaklogo', description: 'Tebak merek teknologi dari deskripsi logo.', limitCost: 1, cooldown: 4 },
   { name: 'tekateki', description: 'Teka-teki klasik berhadiah points dan EXP.', limitCost: 1, cooldown: 4 },
-  { name: 'akinator', description: 'Permainan tebak tokoh Akinator interaktif (Khusus Max).', aliases: ['aki'], minPlan: 'ULTIMATE', accessLevel: 'premium', limitCost: 1, cooldown: 5 },
-  { name: 'sambungkata', description: 'Main sambung kata KBBI bersama 2-10 pemain (Khusus Max).', aliases: ['sk'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 3 },
-  { name: 'suit', description: 'Tantang pemain bermain batu-gunting-kertas rahasia (Khusus Max).', minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 4 },
-  { name: 'tictactoe', description: 'Main TicTacToe 3x3 interaktif (Khusus Max).', aliases: ['ttt'], minPlan: 'ULTIMATE', accessLevel: 'premium', limitCost: 1, cooldown: 4 },
-  { name: 'ulartangga', description: 'Bermain Ular Tangga bersama 2-4 anggota grup (Khusus Max).', aliases: ['ut', 'snakeladder'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 3 },
-  { name: 'undercover', description: 'Bermain Undercover bersama 4-12 anggota grup (Khusus Max).', aliases: ['uc'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 3 },
-  { name: 'uno', description: 'Bermain kartu UNO bersama 2-8 anggota grup (Khusus Max).', minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 3 },
-  { name: 'werewolf', description: 'Bermain Werewolf bersama 5-12 anggota grup (Khusus Max).', aliases: ['ww'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 3 },
+  { name: 'akinator', description: 'Permainan tebak tokoh Akinator interaktif (Khusus Max).', aliases: ['aki'], minPlan: 'ULTIMATE', accessLevel: 'premium', limitCost: 1, cooldown: 0 },
+  { name: 'sambungkata', description: 'Main sambung kata KBBI bersama 2-10 pemain (Khusus Max).', aliases: ['sk'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 0 },
+  { name: 'suit', description: 'Tantang pemain bermain batu-gunting-kertas rahasia (Khusus Max).', minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 1 },
+  { name: 'tictactoe', description: 'Main TicTacToe 3x3 interaktif (Khusus Max).', aliases: ['ttt'], minPlan: 'ULTIMATE', accessLevel: 'premium', limitCost: 1, cooldown: 0 },
+  { name: 'ulartangga', description: 'Bermain Ular Tangga bersama 2-4 anggota grup (Khusus Max).', aliases: ['ut', 'snakeladder'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 0 },
+  { name: 'undercover', description: 'Bermain Undercover bersama 4-12 anggota grup (Khusus Max).', aliases: ['uc'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 0 },
+  { name: 'uno', description: 'Bermain kartu UNO bersama 2-8 anggota grup (Khusus Max).', minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 0 },
+  { name: 'werewolf', description: 'Bermain Werewolf bersama 5-12 anggota grup (Khusus Max).', aliases: ['ww'], minPlan: 'ULTIMATE', accessLevel: 'premium', groupOnly: true, limitCost: 1, cooldown: 0 },
 ]);
 
 const ANONYMOUS_COMMANDS = makeCloud('ANONYMOUS', [

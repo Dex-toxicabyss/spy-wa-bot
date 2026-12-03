@@ -38,7 +38,7 @@ export interface MessagingAdapter {
     caption?: string,
   ): Promise<AdapterSendResult>;
   downloadMedia?(mediaId: string): Promise<{ buffer: Buffer; mimeType: string } | null>;
-  markAsRead(messageId: string): Promise<void>;
+  markAsRead(messageId: string, remoteJid?: string, participant?: string): Promise<void>;
 }
 
 export class AdapterCapabilityError extends Error {

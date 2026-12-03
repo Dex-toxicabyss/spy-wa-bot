@@ -1,3 +1,4 @@
+import { handleMaxInteractiveGame } from '../../services/interactive-games.js';
 import { handleConfessCommand } from '../anonymous/confess-handler.js';
 import type { CommandExecutionContext } from '../context.js';
 
@@ -56,6 +57,11 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
     const msg = `🪙 Hasil lemparan: *${flip.toUpperCase()}*! ${won ? 'Menang +80 Points!' : 'Coba lagi!'}`;
     await adapter.sendText(senderPhone, msg);
     return msg;
+  }
+
+  const interactiveOut = await handleMaxInteractiveGame(ctx);
+  if (interactiveOut !== null) {
+    return interactiveOut;
   }
 
   const session = await gameEngine.startGame(senderPhone, name, rawArgs.trim());

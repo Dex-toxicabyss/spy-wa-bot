@@ -14,6 +14,7 @@ import { registerApiRoutes } from './routes/api.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
 import { AnonymousChatService } from './services/anonymous-chat.js';
 import { AutoFarmService } from './services/autofarm-service.js';
+import { BaileysAutomationService } from './services/baileys-automation-service.js';
 import { DuelService } from './services/duel-service.js';
 import { GameEngine } from './services/game-engine.js';
 import { HostedBotManager } from './services/hosted-bot-manager.js';
@@ -65,12 +66,16 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
   });
 
   let dispatcher!: CommandDispatcher;
+  const automationService = new BaileysAutomationService(redisState.client);
   const baileysEnabled = env.WHATSAPP_ADAPTER === 'baileys' || env.WHATSAPP_ADAPTER === 'both';
 
   const baileysAdapter = baileysEnabled
     ? new BaileysAdapter({
         authDir: env.BAILEYS_AUTH_DIR,
         adapterMode: env.WHATSAPP_ADAPTER,
+        namespace: 'main',
+        automation: automationService,
+        ownerNumbers: () => env.BOT_OWNER_NUMBERS,
         onMessage: async (ev) => {
           await dispatcher.dispatchMessage({
             senderPhone: ev.senderPhone,
@@ -79,6 +84,8 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
             messageText: ev.messageText,
             waMessageId: ev.waMessageId,
             mediaBase64: ev.mediaBase64,
+            quotedText: ev.quotedText,
+            rawMessage: ev.rawMessage,
             payloadJson: { source: 'baileys', isGroup: ev.isGroup, replyJid: ev.replyJid },
             adapterOverride: baileysAdapter ?? undefined,
             baileysSocket: baileysAdapter?.getSocket() ?? null,
@@ -106,12 +113,18 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
   );
 
   dispatcher = new CommandDispatcher(store, primaryAdapter, gameEngine, anonService, queue, env, {
+    automation: automationService,
     duelService,
     setAutoFarm: (phone, enabled) => autoFarmService.setEnabled(phone, enabled),
     downloaderQueue,
     makerQueue,
   });
-  const hostedBotManager = new HostedBotManager({ env, store, dispatcher });
+  const hostedBotManager = new HostedBotManager({
+    env,
+    store,
+    dispatcher,
+    automation: automationService,
+  });
   await hostedBotManager.initialize();
 
   await registerWebhookRoutes(app, { env, whatsappAdapter, queue });
@@ -154,6 +167,7 @@ export async function buildBotApp(overrides?: Partial<AppEnv>): Promise<BuiltBot
       await baileysAdapter.disconnect();
     }
     await autoFarmService.close();
+    automationService.close();
     await downloaderQueue.close();
     await makerQueue.close();
     await queue.close();

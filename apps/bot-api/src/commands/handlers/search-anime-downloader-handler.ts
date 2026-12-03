@@ -148,6 +148,51 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     return msg;
   }
 
+  if (name === 'cekchannel') {
+    if (!query || !query.includes('whatsapp.com/channel/')) {
+      const msg = `Gunakan: *${config.prefix}cekchannel https://whatsapp.com/channel/<id>*`;
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    try {
+      const res = await fetch(query, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) {
+        const html = await res.text();
+        const titleMatch = html.match(/property="og:title"\s+content="([^"]+)"/i);
+        const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i);
+        const msg = [
+          `📢 *Info WhatsApp Channel*`,
+          `• Nama: ${titleMatch?.[1] ?? 'Saluran WhatsApp'}`,
+          descMatch?.[1] ? `• Deskripsi: ${descMatch[1].slice(0, 220)}` : '',
+          `• URL: ${query}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        await adapter.sendText(senderPhone, msg);
+        return msg;
+      }
+    } catch {
+      // fallback below
+    }
+    const chId = query.split('whatsapp.com/channel/')[1]?.split(/[?/]/)[0] ?? 'unknown';
+    const msg = `📢 *WhatsApp Channel*\n• Invite Code: \`${chId}\`\n• URL: ${query}`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'lirik') {
+    const [part1 = '', part2 = ''] = query.includes('-') ? query.split('-', 2) : ['Tulus', query || 'Monokrom'];
+    const res = await safeFetchJson<{ lyrics?: string }>(
+      `https://api.lyrics.ovh/v1/${encodeURIComponent(part1.trim())}/${encodeURIComponent(part2.trim())}`,
+    );
+    const msg =
+      res.ok && res.data.lyrics
+        ? `🎵 *Lirik ${part1.trim()} — ${part2.trim()}:*\n${res.data.lyrics.slice(0, 1100)}`
+        : `🎵 Pencarian lirik untuk *${query || 'Monokrom - Tulus'}*: Format *${config.prefix}lirik Artis - Judul* atau gunakan *${config.prefix}ytsearch ${query || 'Monokrom'}*.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
   if (name === 'gimage') {
     const buf = await renderMakerImagePng('banner', `Visual Search: ${query || 'SPY Bot'}`, ctx.senderName);
     await adapter.sendImageBuffer(senderPhone, buf, 'image/png', `🖼️ Pratinjau pencarian: ${query || 'SPY'}`);
@@ -210,10 +255,48 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
     return 'Fanart card dikirim';
   }
 
+  if (name === 'otakudesu' || name === 'samehadaku') {
+    const res = await safeFetchJson<{
+      data?: Array<{ title?: string; episodes?: number; score?: number; url?: string; status?: string }>;
+    }>(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}&limit=3`);
+    const list = res.ok ? res.data.data ?? [] : [];
+    const msg =
+      list.length > 0
+        ? [
+            `⛩️ *Rekomendasi & Rilis Anime (${name}): "${query}"*`,
+            ...list.map(
+              (a, i) =>
+                `${i + 1}. *${a.title}* (${a.status ?? 'Ongoing'}, Ep ${a.episodes ?? '?'}, Skor ${a.score ?? '-'})\n   ${a.url ?? ''}`,
+            ),
+          ].join('\n')
+        : `⛩️ *${name.toUpperCase()} (${query}):* Gunakan kueri judul anime berbahasa Jepang/Inggris.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'jadwalanime') {
+    const day = (rawArgs.trim() || 'monday').toLowerCase();
+    const res = await safeFetchJson<{
+      data?: Array<{ title?: string; broadcast?: { string?: string }; score?: number }>;
+    }>(`https://api.jikan.moe/v4/schedules?filter=${encodeURIComponent(day)}&limit=5`);
+    const items = res.ok ? res.data.data ?? [] : [];
+    const msg =
+      items.length > 0
+        ? [
+            `📅 *Jadwal Rilis Anime (${day.toUpperCase()}):*`,
+            ...items.map((a, i) => `${i + 1}. *${a.title}* (★ ${a.score ?? '-'}) — ${a.broadcast?.string ?? '-'}`),
+          ].join('\n')
+        : `📅 *Jadwal Anime:* Ketik hari bahasa Inggris (*!jadwalanime monday*, *sunday*, dll).`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
   const msg =
     name === 'quotesanime'
       ? '💬 "Jangan menyerah hanya karena satu kegagalan kecil; setiap episode sulit membangun kekuatanmu." — SPY Anime Quotes'
-      : `🎌 *${name.toUpperCase()}*: Katalog informasi "${query}" siap ditampilkan.`;
+      : name === 'husbu'
+        ? '🤴 *Husbu Recommendation:* Levi Ackerman, Satoru Gojo, Himmel, Loid Forger, Nanami Kento.'
+        : `🎌 *${name.toUpperCase()}*: Katalog "${query}" siap ditampilkan.`;
   await adapter.sendText(senderPhone, msg);
   return msg;
 }

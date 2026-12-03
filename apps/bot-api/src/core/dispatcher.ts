@@ -1,4 +1,4 @@
-import type { WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import type { LogExecutionStatus, MessageLogDto, MetaWebhookPayload } from '@spy/shared';
 import { AdapterCapabilityError, type MessagingAdapter } from '../adapters/types.js';
 import type { CommandExecutionContext } from '../commands/context.js';
@@ -29,8 +29,10 @@ import {
 } from '../commands/handlers/search-anime-downloader-handler.js';
 import type { AppEnv } from '../config/env.js';
 import type { AnonymousChatService } from '../services/anonymous-chat.js';
+import { BaileysAutomationService } from '../services/baileys-automation-service.js';
 import type { DuelService } from '../services/duel-service.js';
 import type { GameEngine } from '../services/game-engine.js';
+import { computeLevelFromExp } from '../store/helpers.js';
 import type { BotStore } from '../store/types.js';
 import type { DispatchQueueController } from '../workers/media-worker.js';
 import type {
@@ -39,6 +41,7 @@ import type {
 } from '../commands/context.js';
 
 export interface DispatcherExtraServices {
+  automation?: BaileysAutomationService;
   duelService?: DuelService;
   setAutoFarm?: (phone: string, enabled: boolean) => Promise<string>;
   downloaderQueue?: DownloaderQueueController;
@@ -54,6 +57,8 @@ export interface InboundDispatchInput {
   waMessageId?: string;
   mediaId?: string;
   mediaBase64?: string;
+  quotedText?: string;
+  rawMessage?: WAMessage | null;
   payloadJson?: unknown;
   adapterOverride?: MessagingAdapter;
   baileysSocket?: WASocket | null;
@@ -90,11 +95,14 @@ function wrapReplyTargetAdapter(
     sendDocumentBuffer: (to, buffer, mimeType, filename, caption) =>
       base.sendDocumentBuffer(mapTarget(to), buffer, mimeType, filename, caption),
     downloadMedia: base.downloadMedia ? (id) => base.downloadMedia!(id) : undefined,
-    markAsRead: (id) => base.markAsRead(id),
+    markAsRead: (id, remoteJid, participant) =>
+      base.markAsRead(id, remoteJid ?? replyJid, participant),
   };
 }
 
 export class CommandDispatcher {
+  private readonly fallbackAutomation = new BaileysAutomationService(null);
+
   constructor(
     private readonly store: BotStore,
     private readonly defaultAdapter: MessagingAdapter,
@@ -104,6 +112,10 @@ export class CommandDispatcher {
     private readonly env: AppEnv,
     private readonly extraServices: DispatcherExtraServices = {},
   ) {}
+
+  private getAutomation(): BaileysAutomationService {
+    return this.extraServices.automation ?? this.fallbackAutomation;
+  }
 
   async dispatchWebhookPayload(payload: MetaWebhookPayload): Promise<void> {
     for (const entry of payload.entry) {
@@ -161,9 +173,17 @@ export class CommandDispatcher {
     }
     const isOwner = ownerNumbers.includes(input.senderPhone);
     const rawText = input.messageText.trim();
+    const isGroup = Boolean(input.replyJid?.endsWith('@g.us'));
+    const ns = input.botId ?? 'main';
+    const automation = this.getAutomation();
+    const rootState = await automation.getState(ns);
+    const grpState = isGroup && input.replyJid ? await automation.getGroupState(ns, input.replyJid) : null;
+    if (grpState?.groupPremium && !user.premium) {
+      user = { ...user, premium: true };
+    }
 
-    if (config.autoReadMessages && input.waMessageId) {
-      await adapter.markAsRead(input.waMessageId).catch(() => {});
+    if ((config.autoReadMessages || rootState.autoread) && input.waMessageId) {
+      await adapter.markAsRead(input.waMessageId, input.replyJid, input.senderPhone).catch(() => {});
     }
 
     const finalize = async (
@@ -229,7 +249,7 @@ export class CommandDispatcher {
         if (gameEval.pointsAwarded || gameEval.expAwarded) {
           await activeStore.updateUser(user.phone, {
             pointsDelta: gameEval.pointsAwarded ?? 0,
-            exp: user.exp + (gameEval.expAwarded ?? 0),
+            expDelta: gameEval.expAwarded ?? 0,
           });
         }
         if (gameEval.replyText) {
@@ -238,7 +258,48 @@ export class CommandDispatcher {
         return finalize('GAME_ANSWER', 'game_guess', 'GAME', gameEval.replyText ?? 'OK', true);
       }
 
+      if (
+        rootState.autochatai &&
+        rawText.toLowerCase().includes(config.botName.toLowerCase())
+      ) {
+        const aiReply = `🤖 *${config.botName} AI:* Hai ${user.pushName}! Ada yang bisa dibantu? Ketik *${config.prefix}menu* untuk daftar fitur atau *${config.prefix}ai <tanya>*.`;
+        await adapter.sendText(input.senderPhone, aiReply, input.waMessageId);
+        return finalize('AUTO_RESPON', 'autochatai', 'MAIN', aiReply, true);
+      }
+
       return finalize('SUCCESS', null, null, 'Pesan non-command diabaikan', true);
+    }
+
+    if (rootState.onlygroup && !isGroup && !isOwner) {
+      const msg = '👥 Mode *Only Group* aktif: bot hanya melayani perintah di dalam grup.';
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', null, null, msg, true);
+    }
+    if (rootState.onlyindo && !input.senderPhone.startsWith('62') && !isOwner) {
+      const msg = '🌏 Mode *Only Indonesia* aktif (+62).';
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', null, null, msg, true);
+    }
+    if (rootState.pconlyprem && !isGroup && !user.premium && !isOwner) {
+      const msg = '⭐ Obrolan pribadi bot dikhususkan untuk member Premium.';
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', null, null, msg, true);
+    }
+    if (
+      isGroup &&
+      !isOwner &&
+      rootState.allowedGroups.length > 0 &&
+      input.replyJid &&
+      !rootState.allowedGroups.includes(input.replyJid)
+    ) {
+      const msg = '🚫 Grup ini belum masuk daftar izin *!layani* bot.';
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', null, null, msg, true);
+    }
+    if (isGroup && !isOwner && grpState && grpState.sewaExpiresAt === null && rootState.modesewa === 'warn') {
+      const msg = '⏳ Grup ini belum menyewa bot (*modesewa*). Hubungi Owner.';
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', null, null, msg, true);
     }
 
     if (config.maintenanceMode && !isOwner) {
@@ -363,6 +424,8 @@ export class CommandDispatcher {
       senderName: user.pushName,
       replyJid: input.replyJid,
       baileysSocket: input.baileysSocket,
+      rawMessage: input.rawMessage,
+      quotedText: input.quotedText,
       isOwner,
       messageId: input.waMessageId,
       mediaId: input.mediaId,
@@ -370,6 +433,7 @@ export class CommandDispatcher {
       gameEngine: this.gameEngine,
       anonService: this.anonService,
       queue: this.queue,
+      automation,
       duelService: this.extraServices.duelService,
       setAutoFarm: this.extraServices.setAutoFarm,
       downloaderQueue: this.extraServices.downloaderQueue,
@@ -439,6 +503,18 @@ export class CommandDispatcher {
           expDelta: 5,
         }),
       ]);
+
+      if (grpState?.levelling) {
+        const fresh = await activeStore.getUserByPhone(user.phone);
+        if (fresh && computeLevelFromExp(fresh.exp) > user.level) {
+          await adapter
+            .sendText(
+              input.senderPhone,
+              `🎉 *LEVEL UP!* @${user.pushName} naik ke *Level ${fresh.level}*!`,
+            )
+            .catch(() => {});
+        }
+      }
 
       return finalize('SUCCESS', cmd.name, cmd.category, preview, cmd.cloudApiSupported);
     } catch (err) {

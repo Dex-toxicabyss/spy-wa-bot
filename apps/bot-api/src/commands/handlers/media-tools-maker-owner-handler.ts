@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import {
   renderBarcodePng,
   renderMakerImagePng,
@@ -13,6 +14,10 @@ import { evaluateMathExpression } from '../../services/safe-math.js';
 import { caesarCipher, makeReadMore } from '../../utils/text-transforms.js';
 import type { CommandExecutionContext } from '../context.js';
 import { handleMakerSuiteCommand } from '../maker/maker-handler.js';
+import {
+  handleAdvancedStickerPackCommand,
+  handleAdvancedToolsCommand,
+} from '../tools/advanced-tools-handler.js';
 
 const STICKER_TO_VARIANT: Record<string, StickerVariant> = {
   sticker: 'sticker',
@@ -65,10 +70,13 @@ export async function handleStickerCommand(ctx: CommandExecutionContext): Promis
   }
 
   if (name === 'toimg') {
-    const png = await renderMakerImagePng('avatar', text || 'Sticker -> PNG', senderName);
+    const png = await renderMakerImagePng('avatar', text || 'Sticker -> PNG', senderName, ctx.mediaBase64);
     await adapter.sendImageBuffer(senderPhone, png, 'image/png', '🖼️ Stiker berhasil dikonversi ke PNG.');
     return 'PNG konversi dikirim';
   }
+
+  const packOut = await handleAdvancedStickerPackCommand(ctx);
+  if (packOut) return packOut;
 
   const variant = STICKER_TO_VARIANT[name] ?? 'sticker';
   const webp = await renderTextStickerWebp(
@@ -279,31 +287,14 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
     return msg;
   }
 
-  if (name === 'shortlink') {
-    const url = text || 'https://developers.facebook.com';
-    const code = crypto.createHash('sha1').update(url).digest('hex').slice(0, 7);
-    const msg = `🔗 Shortlink: https://spy.link/${code} -> ${url}`;
-    await adapter.sendText(senderPhone, msg);
-    return msg;
-  }
-
-  if (name === 'ssweb') {
-    const png = await renderMakerImagePng('banner', `Web Snapshot: ${text || 'https://spybot.dev'}`, senderName);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🖥️ Snapshot kartu web: ${text || 'https://spybot.dev'}`);
-    return 'Snapshot web dikirim';
-  }
-
   if (name === 'kodebahasa') {
     const msg = '🌐 *Kode Bahasa ISO 639-1:* `id` (Indonesia), `en` (Inggris), `ja` (Jepang), `ko` (Korea), `ar` (Arab), `fr` (Prancis), `de` (Jerman).';
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
-  if (name === 'cekperangkat') {
-    const msg = `📱 *Deteksi Perangkat*\n• Channel: ${adapter.channel}\n• Graph API: ${config.graphVersion}\n• Node Runtime: ${process.version}`;
-    await adapter.sendText(senderPhone, msg);
-    return msg;
-  }
+  const advOut = await handleAdvancedToolsCommand(ctx);
+  if (advOut) return advOut;
 
   const msg = `🛠️ *!${name}*: ${text || 'Selesai diproses.'}`;
   await adapter.sendText(senderPhone, msg);
@@ -383,6 +374,37 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
     const nextExp = Math.max(0, target.exp + (name === 'addexp' ? amount : -amount));
     const updated = await store.updateUser(targetPhone, { exp: nextExp });
     const msg = `✅ EXP *${targetPhone}*: ${updated?.exp} (Lv.${updated?.level}).`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'addlevel' || name === 'dellevel') {
+    if (!targetPhone || !amount) {
+      const msg = `Gunakan: *${prefix}${name} <nomor> <jumlah_level>*`;
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const target = await store.getOrCreateUser(targetPhone);
+    const nextLevel = Math.max(1, target.level + (name === 'addlevel' ? amount : -amount));
+    const updated = await store.updateUser(targetPhone, { level: nextLevel });
+    const msg = `✅ Level *${targetPhone}* sekarang: *Lv.${updated?.level}*.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'resetpoint' || name === 'resetlevel') {
+    const users = await store.listUsers();
+    for (const u of users) {
+      if (name === 'resetpoint') {
+        await store.updateUser(u.phone, { points: 0, bankBalance: 0 });
+      } else {
+        await store.updateUser(u.phone, { level: 1, exp: 0 });
+      }
+    }
+    const msg =
+      name === 'resetpoint'
+        ? `♻️ Points & Bank seluruh *${users.length}* pengguna direset ke 0.`
+        : `♻️ Level & EXP seluruh *${users.length}* pengguna direset ke Lv.1 (0 EXP).`;
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -482,17 +504,83 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
     return msg;
   }
 
-  if (name === 'addrespon') {
-    const [keyword = '', reply = ''] = rawArgs.split('|', 2);
+  if (name === 'addrespon' || name === 'upres') {
+    const [keyword = '', reply = ''] = rawArgs.includes('|')
+      ? rawArgs.split('|', 2)
+      : [rawArgs, ctx.quotedText ?? ''];
     if (!keyword.trim() || !reply.trim()) {
-      const msg = `Gunakan: *${prefix}addrespon <keyword>|<balasan>*`;
+      const msg = `Gunakan: *${prefix}${name} <keyword>|<balasan>*`;
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const item = await store.addAutoRespon(keyword, reply, senderPhone);
-    const msg = `🤖 Auto-respon *"${item.keyword}"* disimpan.`;
+    const msg = `🤖 Auto-respon *"${item.keyword}"* ${name === 'upres' ? 'diperbarui' : 'disimpan'}.`;
     await adapter.sendText(senderPhone, msg);
     return msg;
+  }
+
+  if (name === 'resetrespon') {
+    const existing = await store.listAutoRespon();
+    for (const rule of existing) {
+      await store.deleteAutoRespon(rule.keyword);
+    }
+    const msg = `🗑️ Seluruh *${existing.length}* aturan auto-respon dihapus.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'jadwalpesan') {
+    const [when = '', text = ''] = rawArgs.split('|', 2);
+    if (!when.trim() || !text.trim()) {
+      const msg = `Gunakan: *${prefix}jadwalpesan <HH:mm|menit>|<pesan>*\nContoh: *${prefix}jadwalpesan 07:00|Selamat pagi semua!*`;
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const ns = ctx.botId ?? 'main';
+    const automation = ctx.automation ?? new BaileysAutomationService(null);
+    const rootState = await automation.getState(ns);
+    const isDailyClock = /^\d{2}:\d{2}$/.test(when.trim());
+    const mins = Math.max(1, Number.parseInt(when.trim(), 10) || 1);
+    rootState.scheduledMessages.push({
+      id: crypto.randomUUID().slice(0, 6),
+      chatId: ctx.replyJid ?? senderPhone,
+      text: text.trim(),
+      daily: isDailyClock,
+      timeHHMM: isDailyClock ? when.trim() : undefined,
+      triggerAt: Date.now() + mins * 60_000,
+    });
+    await automation.persistState(ns);
+    const msg = isDailyClock
+      ? `⏰ Pesan harian dijadwalkan setiap jam *${when.trim()}*.`
+      : `⏰ Pesan dijadwalkan terkirim dalam *${mins} menit*.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'createbutton') {
+    try {
+      const payload = JSON.parse(rawArgs.trim() || '{}') as {
+        text?: string;
+        footer?: string;
+        buttons?: Array<{ id?: string; text?: string; title?: string }>;
+      };
+      const btns = (payload.buttons ?? []).map(
+        (b, i) => `[${i + 1}] *${b.title ?? b.text ?? b.id ?? `Opsi ${i + 1}`}*`,
+      );
+      const rendered = [
+        payload.text || '🔘 *Pesan Interaktif SPY*',
+        btns.length > 0 ? `\n${btns.join('\n')}` : '',
+        payload.footer ? `\n_${payload.footer}_` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      await adapter.sendText(senderPhone, rendered);
+      return 'Interactive button message dikirim';
+    } catch {
+      const msg = `Format JSON tidak valid. Contoh:\n\`${prefix}createbutton {"text":"Pilih menu","buttons":[{"text":"!menu"},{"text":"!daily"}]}\``;
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
   }
 
   if (name === 'delrespon') {

@@ -17,6 +17,7 @@ import { SimulatorAdapter } from '../adapters/simulator.js';
 import type { AppEnv } from '../config/env.js';
 import type { CommandDispatcher } from '../core/dispatcher.js';
 import { sha256Hex, timingSafeEqualHash } from '../security/auth.js';
+import type { BaileysAutomationService } from './baileys-automation-service.js';
 import type { BotStore, HostedBotRecord } from '../store/types.js';
 
 function maskPhone(phone: string): string {
@@ -96,14 +97,22 @@ function createBotScopedStore(
 
 export class HostedBotManager {
   private readonly adapters = new Map<string, BaileysAdapter>();
+  private readonly ownerCache = new Map<string, string>();
   private readonly env: AppEnv;
   private readonly store: BotStore;
   private readonly dispatcher: CommandDispatcher;
+  private readonly automation?: BaileysAutomationService;
 
-  constructor(opts: { env: AppEnv; store: BotStore; dispatcher: CommandDispatcher }) {
+  constructor(opts: {
+    env: AppEnv;
+    store: BotStore;
+    dispatcher: CommandDispatcher;
+    automation?: BaileysAutomationService;
+  }) {
     this.env = opts.env;
     this.store = opts.store;
     this.dispatcher = opts.dispatcher;
+    this.automation = opts.automation;
   }
 
   private getAuthDir(botId: string): string {
@@ -117,10 +126,17 @@ export class HostedBotManager {
     const adapter = new BaileysAdapter({
       authDir: this.getAuthDir(botId),
       adapterMode: 'baileys',
+      namespace: botId,
+      automation: this.automation,
+      ownerNumbers: () => {
+        const owner = this.ownerCache.get(botId);
+        return owner ? [owner] : [];
+      },
       maxUnlinkedQrCycles: 5,
       onMessage: async (ev) => {
         const latestBot = await this.store.getHostedBot(botId);
         if (!latestBot) return;
+        this.ownerCache.set(botId, latestBot.ownerPhone);
 
         const scopedStore = this.buildScopedStore(latestBot);
         await this.dispatcher.dispatchMessage({
@@ -131,6 +147,8 @@ export class HostedBotManager {
           messageText: ev.messageText,
           waMessageId: ev.waMessageId,
           mediaBase64: ev.mediaBase64,
+          quotedText: ev.quotedText,
+          rawMessage: ev.rawMessage,
           payloadJson: {
             source: 'baileys-hosted',
             botId: latestBot.id,
@@ -212,6 +230,7 @@ export class HostedBotManager {
     if (!this.env.MULTI_BOT_ENABLED) return;
     const bots = await this.store.listHostedBots();
     for (const bot of bots) {
+      this.ownerCache.set(bot.id, bot.ownerPhone);
       const adapter = this.createAdapterForBot(bot.id);
       if (this.env.NODE_ENV !== 'test' && (await hasExistingCreds(this.getAuthDir(bot.id)))) {
         void adapter.connect();
@@ -296,6 +315,7 @@ export class HostedBotManager {
       manageTokenHash: sha256Hex(manageToken),
     });
 
+    this.ownerCache.set(created.id, created.ownerPhone);
     const adapter = this.createAdapterForBot(created.id);
     if (this.env.NODE_ENV !== 'test') {
       void adapter.connect();

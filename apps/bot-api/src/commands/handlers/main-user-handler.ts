@@ -5,12 +5,16 @@ import {
   formatSpyMenu,
 } from '@spy/shared';
 import type { CommandExecutionContext } from '../context.js';
+import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import { handleRpgAndEconomyCommand } from '../user/rpg-vip-handler.js';
 
 export async function handleMainCommand(ctx: CommandExecutionContext): Promise<string | void> {
   const { command, config, store, user, senderName, args, rawArgs, adapter, senderPhone, isOwner } = ctx;
   const prefix = config.prefix;
   const name = command.name;
+  const ns = ctx.botId ?? 'main';
+  const automation = ctx.automation ?? new BaileysAutomationService(null);
+  const rootState = await automation.getState(ns);
 
   if (name === 'menu' || name === 'help') {
     const query = rawArgs.trim().toLowerCase();
@@ -46,7 +50,7 @@ export async function handleMainCommand(ctx: CommandExecutionContext): Promise<s
       return 'Command tidak ditemukan';
     }
 
-    const menuText = formatSpyMenu({
+    const baseMenuText = formatSpyMenu({
       botName: config.botName,
       senderName,
       prefix,
@@ -54,7 +58,26 @@ export async function handleMainCommand(ctx: CommandExecutionContext): Promise<s
       onlyEnabled: true,
       onlyCloudApi: config.cloudApiOnlyMenu,
     });
-    await adapter.sendText(senderPhone, menuText, ctx.messageId);
+    const menuText =
+      rootState.menuMode === 'compact'
+        ? [
+            `╭───「 ${config.botName} • COMPACT MENU 」`,
+            `│ • Halo: ${senderName} | Prefix: ${prefix}`,
+            `│ • Total: ${allCommands.filter((c) => c.enabled).length} Commands`,
+            ...COMMAND_CATEGORIES.map((cat) => {
+              const cnt = allCommands.filter((c) => c.category === cat && c.enabled).length;
+              return `│ • ${prefix}menu ${cat.toLowerCase()} (${cnt})`;
+            }),
+            `╰────────────────────`,
+          ].join('\n')
+        : baseMenuText;
+
+    if (rootState.menuImageBase64) {
+      const clean = rootState.menuImageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+      await adapter.sendImageBuffer(senderPhone, Buffer.from(clean, 'base64'), 'image/png', menuText);
+    } else {
+      await adapter.sendText(senderPhone, menuText, ctx.messageId);
+    }
     return `${config.botName} !menu (${allCommands.filter((c) => c.enabled).length} commands)`;
   }
 
@@ -196,22 +219,135 @@ export async function handleMainCommand(ctx: CommandExecutionContext): Promise<s
     return msg;
   }
 
-  if (name === 'setmenumode' || name === 'setmenuimg' || name === 'delmenuimg') {
-    const msg = `🎨 Konfigurasi tampilan *!${name}* diperbarui untuk ${config.botName}.`;
+  if (name === 'setmenumode') {
+    const modeArg = (args[0] || '').toLowerCase();
+    const nextMode =
+      modeArg === 'compact' || modeArg === 'category' ? modeArg : 'full';
+    rootState.menuMode = nextMode;
+    await automation.persistState(ns);
+    const msg = `🎨 Mode tampilan *!menu* diubah menjadi *${nextMode.toUpperCase()}*.`;
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
-  if (name === 'ai' || name === 'autochatai' || name === 'memori') {
-    const q = rawArgs.trim();
-    const msg =
-      name === 'ai'
-        ? q
-          ? `🤖 *${config.botName} AI (${user.vipTier}):*\nPertanyaan kamu ("${q}") diterima! Gunakan *${prefix}menu* untuk perintah otomatis yang dapat langsung dieksekusi bot.`
-          : `Gunakan: *${prefix}ai <pertanyaan kamu>*`
-        : name === 'autochatai'
-          ? `🤖 *Auto Chat AI* disetel untuk konteks ${config.botName} (${args[0] || 'on'}).`
-          : `🧠 *Memori AI*: Profil ${user.pushName} (${user.vipTier}), Level ${user.level}, Guild ${user.guildId ?? 'Belum ada'}.`;
+  if (name === 'setmenuimg') {
+    if (!ctx.mediaBase64) {
+      const msg = `Kirim gambar dengan caption *${prefix}setmenuimg* untuk memasang foto header menu.`;
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    rootState.menuImageBase64 = ctx.mediaBase64;
+    await automation.persistState(ns);
+    const msg = `🖼️ Foto header *!menu* berhasil dipasang untuk ${config.botName}.`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'delmenuimg') {
+    rootState.menuImageBase64 = null;
+    await automation.persistState(ns);
+    const msg = '🗑️ Foto header *!menu* dihapus; menu kembali tampil sebagai teks.';
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'autochatai') {
+    const toggle = (args[0] || '').toLowerCase();
+    const nextVal =
+      toggle === 'on' || toggle === '1'
+        ? true
+        : toggle === 'off' || toggle === '0'
+          ? false
+          : !rootState.autochatai;
+    rootState.autochatai = nextVal;
+    await automation.persistState(ns);
+    const msg = `🤖 *Auto Chat AI* sekarang: *${nextVal ? 'AKTIF ✅' : 'NONAKTIF ⛔'}* (merespon jika nama bot *${config.botName}* dipanggil).`;
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'memori') {
+    if ((args[0] || '').toLowerCase() === 'clear' || (args[0] || '').toLowerCase() === 'hapus') {
+      delete rootState.aiMemories[senderPhone];
+      await automation.persistState(ns);
+      const msg = '🧹 Memori AI pribadi kamu telah dihapus.';
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const notes = rootState.aiMemories[senderPhone] ?? [];
+    const msg = [
+      `🧠 *Memori AI (${user.pushName} • ${user.vipTier})*`,
+      `• Level: ${user.level} | Guild: ${user.guildId ?? '-'}`,
+      notes.length === 0
+        ? '• Riwayat AI: Belum ada catatan percakapan.'
+        : `• Riwayat (${notes.length} terbaru):\n${notes.map((n, i) => `${i + 1}. ${n}`).join('\n')}`,
+      `_(Ketik *${prefix}memori clear* untuk menghapus riwayat)_`,
+    ].join('\n');
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'ai') {
+    const q = rawArgs.trim() || ctx.quotedText?.trim() || '';
+    if (!q) {
+      const msg = `Gunakan: *${prefix}ai <pertanyaan atau instruksi kamu>*`;
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+
+    await automation.addMemoryNote(ns, senderPhone, q.slice(0, 140));
+    let aiText = '';
+    if (ctx.env.GEMINI_API_KEY) {
+      try {
+        const memoryContext = (rootState.aiMemories[senderPhone] ?? []).slice(-5).join(' | ');
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(ctx.env.GEMINI_API_KEY)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(12_000),
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    {
+                      text: `Kamu adalah asisten WhatsApp ${config.botName} Bot (prefix "${prefix}"). Jawab ringkas dalam Bahasa Indonesia yang ramah. Konteks user sebelumnya: ${memoryContext || 'baru'}. Pertanyaan: ${q}`,
+                    },
+                  ],
+                },
+              ],
+            }),
+          },
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          aiText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
+        }
+      } catch {
+        // graceful offline command matcher below
+      }
+    }
+
+    if (!aiText) {
+      const cmds = await store.listCommands();
+      const kw = q.toLowerCase();
+      const matched = cmds
+        .filter(
+          (c) =>
+            c.name.includes(kw) ||
+            c.description.toLowerCase().includes(kw) ||
+            kw.split(/\s+/).some((w) => w.length >= 3 && (c.name.includes(w) || c.description.toLowerCase().includes(w))),
+        )
+        .slice(0, 4);
+      aiText =
+        matched.length > 0
+          ? `Untuk kebutuhan tersebut, kamu bisa pakai:\n${matched.map((c) => `• *${prefix}${c.name}* — ${c.description}`).join('\n')}`
+          : `Pertanyaan "${q}" dicatat di memori! Jelajahi fitur lengkap bot lewat *${prefix}menu* atau set \`GEMINI_API_KEY\` untuk jawaban AI generatif penuh.`;
+    }
+
+    const msg = `🤖 *${config.botName} AI (${user.vipTier}):*\n${aiText}`;
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
