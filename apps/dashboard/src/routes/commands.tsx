@@ -111,7 +111,7 @@ function CommandsPage() {
           <p className="text-sm text-muted-foreground">
             {isAdmin
               ? 'Manage all 15 categories, toggle availability, set access tiers, and inspect Cloud API v21.0 vs Baileys rules.'
-              : `Jelajahi ${data?.total ?? 469} perintah lintas 15 kategori lengkap dengan badge tier & risiko ban.`}
+              : `Jelajahi ${data?.total ?? 470} perintah lintas 15 kategori lengkap dengan badge tier & risiko ban.`}
           </p>
         </div>
 
@@ -126,7 +126,7 @@ function CommandsPage() {
             <DialogHeader>
               <DialogTitle>Live !menu Box Preview</DialogTitle>
               <DialogDescription>
-                Generated dynamically from {menuPreview.data?.activeCount ?? data?.total ?? 469}{' '}
+                Generated dynamically from {menuPreview.data?.activeCount ?? data?.total ?? 470}{' '}
                 active commands in the registry.
               </DialogDescription>
             </DialogHeader>

@@ -4,7 +4,7 @@ import { COMMAND_CATALOG, COMMAND_COUNT } from '../core/registry.js';
 
 describe('SPY Full Command Registry & Menu Format', () => {
   it('registers all unique commands cleanly across 15 categories', () => {
-    expect(COMMAND_COUNT).toBe(469);
+    expect(COMMAND_COUNT).toBe(470);
     const uniqueNames = new Set(COMMAND_CATALOG.map((c) => c.name));
     expect(uniqueNames.size).toBe(COMMAND_COUNT);
 

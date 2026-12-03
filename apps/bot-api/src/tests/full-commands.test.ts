@@ -641,4 +641,144 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     );
     expect(locWarned).toBe(true);
   });
+
+  it('activates !antideleteself to back up owner-deleted group/DM and append-synced messages privately to owner DM', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const owner = '6281234567890';
+    const ownerDmJid = '6281234567890@s.whatsapp.net';
+    const gid = '120363000111@g.us';
+    const peerDmJid = '6285711223344@s.whatsapp.net';
+
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: ownerDmJid,
+      messageText: '!antideleteself on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    expect((await automation.getState('main')).antideleteself).toBe(true);
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+    };
+
+    // 1. Owner sends a message in Group then deletes it (fromMe: true)
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'self_grp_1', fromMe: true },
+        pushName: 'Owner',
+        message: { conversation: 'Eh salah kirim di grup!' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'revoke_self_1', fromMe: true },
+        message: {
+          protocolMessage: { key: { remoteJid: gid, id: 'self_grp_1', fromMe: true }, type: 0 },
+        },
+      },
+      'notify',
+    );
+
+    // Must NOT leak back to group, MUST go privately to ownerDmJid with group subject
+    const leakedToGroup = sendMessage.mock.calls.some(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('Eh salah kirim di grup!'),
+    );
+    const backedUpFromGroup = sendMessage.mock.calls.some(
+      (c) =>
+        c[0] === ownerDmJid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('BACKUP SELF-DELETE') &&
+        c[1].text.includes('Grup *Test Group SPY*') &&
+        c[1].text.includes('Eh salah kirim di grup!'),
+    );
+    expect(leakedToGroup).toBe(false);
+    expect(backedUpFromGroup).toBe(true);
+
+    // 2. Outgoing DM sent from linked phone synced via 'append' -> cached & recovered to ownerDmJid on revoke
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: peerDmJid, id: 'self_dm_append_1', fromMe: true },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+        message: { conversation: 'Catatan rahasia via HP utama' },
+      },
+      'append',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: peerDmJid, id: 'revoke_self_2', fromMe: true },
+        message: {
+          protocolMessage: {
+            key: { remoteJid: peerDmJid, id: 'self_dm_append_1', fromMe: true },
+            type: 0,
+          },
+        },
+      },
+      'notify',
+    );
+
+    const backedUpFromDm = sendMessage.mock.calls.some(
+      (c) =>
+        c[0] === ownerDmJid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('BACKUP SELF-DELETE') &&
+        c[1].text.includes('Chat Pribadi (+6285711223344)') &&
+        c[1].text.includes('Catatan rahasia via HP utama'),
+    );
+    expect(backedUpFromDm).toBe(true);
+
+    // 3. When !antideleteself off, deleting own message does NOT forward anything
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: ownerDmJid,
+      messageText: '!antideleteself off',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    const callsBeforeOff = sendMessage.mock.calls.length;
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'self_grp_2', fromMe: true },
+        message: { conversation: 'Tidak usah dibackup' },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'revoke_self_3', fromMe: true },
+        message: {
+          protocolMessage: { key: { remoteJid: gid, id: 'self_grp_2', fromMe: true }, type: 0 },
+        },
+      },
+      'notify',
+    );
+    expect(sendMessage.mock.calls.length).toBe(callsBeforeOff);
+  });
 });

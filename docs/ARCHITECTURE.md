@@ -7,14 +7,14 @@
 ## Monorepo Layout
 
 - `packages/shared` (`@spy/shared`): Single source of truth for the 15 `CommandCategory` types, `CommandMetadata` Zod schemas (`minPlan`, `banRisk`, `accessLevel`), REST API DTOs (`VipTier`, `RpgDashboardOverviewDto`), and the SPY box-styled `!menu` formatter (`formatSpyMenu`, `formatCommandDetail`).
-- `apps/bot-api` (`@spy/bot-api`): Fastify 5 API server (`BigInt`-safe reply serializer), Meta Graph API v21.0 webhook endpoint (`GET`/`POST /webhook/whatsapp`), Prisma PostgreSQL persistence (`BotUser`, `InventoryItem`, `UserPet`, `Guild`, `ConfessTicket`, `HostedBot`), Redis (`ioredis`) state engines (`GameEngine`, `AnonymousChatService`, `DuelService`), BullMQ async workers (`media-worker`, `downloader-worker`, `maker-worker`, `autofarm-service`), and the 469-command dispatcher.
+- `apps/bot-api` (`@spy/bot-api`): Fastify 5 API server (`BigInt`-safe reply serializer), Meta Graph API v21.0 webhook endpoint (`GET`/`POST /webhook/whatsapp`), Prisma PostgreSQL persistence (`BotUser`, `InventoryItem`, `UserPet`, `Guild`, `ConfessTicket`, `HostedBot`), Redis (`ioredis`) state engines (`GameEngine`, `AnonymousChatService`, `DuelService`), BullMQ async workers (`media-worker`, `downloader-worker`, `maker-worker`, `autofarm-service`), and the 470-command dispatcher.
 - `apps/dashboard` (`@spy/dashboard`): Vite + React 19 + TanStack Router/Query + Tailwind CSS v4 + shadcn/ui Admin Console, Public Command Showcase (`/commands`), Multi-Bot Studio (`/bots`), and Public Masked RPG Economy & BullMQ Monitor (`/rpg`).
 
 ## Adapter Pattern (`cloudApiSupported`)
 
 Every command in `apps/bot-api/src/core/registry.ts` declares `cloudApiSupported` and `requiredAdapter`:
 - `cloudApiSupported: true` (`whatsapp-cloud`): 327 commands executed directly over official Meta Graph API v21.0 (`sendText`, `sendImageBuffer`, `sendStickerBuffer`, `sendDocumentBuffer`) and Baileys sockets when connected.
-- `cloudApiSupported: false` (`baileys`): 142 Group moderation (`GROUP`, 101 commands) and WhatsApp WebSocket/Status controls (`OWNER` subset, 41 commands). Safeguarded in `CommandDispatcher` with `AdapterCapabilityError`.
+- `cloudApiSupported: false` (`baileys`): 143 Group moderation (`GROUP`, 101 commands) and WhatsApp WebSocket/Status controls (`OWNER` subset, 42 commands). Safeguarded in `CommandDispatcher` with `AdapterCapabilityError`.
 
 ## Multi-Bot Tier Quotas & VIP Economy
 

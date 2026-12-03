@@ -234,7 +234,7 @@ function RootLayout() {
                 </span>
                 <span className="hidden sm:inline">•</span>
                 <span className="font-mono tabular-nums text-foreground">
-                  {overview?.metrics.enabledCommands ?? commandsData?.total ?? 469} commands
+                  {overview?.metrics.enabledCommands ?? commandsData?.total ?? 470} commands
                 </span>
               </div>
             </div>

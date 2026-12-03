@@ -11,6 +11,7 @@ const OWNER_BOOL_TOGGLES: Record<
       | 'anticall'
       | 'readsw'
       | 'antideletepc'
+      | 'antideleteself'
       | 'markonline'
       | 'onlygroup'
       | 'onlyindo'
@@ -24,6 +25,10 @@ const OWNER_BOOL_TOGGLES: Record<
   anticall: { key: 'anticall', label: 'Anti-Call (Tolak Panggilan)' },
   readsw: { key: 'readsw', label: 'Auto Read Story/Status' },
   antideletepc: { key: 'antideletepc', label: 'Anti-Delete Chat Pribadi' },
+  antideleteself: {
+    key: 'antideleteself',
+    label: 'Backup Anti-Delete Pesan Sendiri (ke DM Owner)',
+  },
   markonline: { key: 'markonline', label: 'Mark Online Presence' },
   onlygroup: { key: 'onlygroup', label: 'Only Group Mode' },
   onlyindo: { key: 'onlyindo', label: 'Only Indonesia (+62)' },

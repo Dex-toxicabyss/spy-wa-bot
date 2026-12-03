@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { COMMAND_COUNT } from '../core/registry.js';
 import { buildBotApp, type BuiltBotApp } from '../server.js';
 
 describe('WhatsApp Cloud API Webhook & Admin REST Endpoints', () => {
@@ -106,7 +107,7 @@ describe('WhatsApp Cloud API Webhook & Admin REST Endpoints', () => {
     const menuBody = menuRes.json();
     expect(menuBody.executionStatus).toBe('SUCCESS');
     expect(menuBody.outboundMessages[0].text).toContain('╭───「 SPY 」');
-    expect(menuBody.outboundMessages[0].text).toContain('Total: 469 Commands');
+    expect(menuBody.outboundMessages[0].text).toContain(`Total: ${COMMAND_COUNT} Commands`);
 
     const kickRes = await built.app.inject({
       method: 'POST',

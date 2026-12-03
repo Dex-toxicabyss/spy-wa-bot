@@ -1,6 +1,6 @@
 # SPY WA Bot — Full Command Tracker (15 Categories)
 
-All **469 commands** across **15 categories** are registered in `apps/bot-api/src/core/registry.ts` and persisted in `CommandConfig` (enriched with `minPlan`, `banRisk`, `groupOnly`, `adminOnly`, `botAdminRequired`).
+All **470 commands** across **15 categories** are registered in `apps/bot-api/src/core/registry.ts` and persisted in `CommandConfig` (enriched with `minPlan`, `banRisk`, `groupOnly`, `adminOnly`, `botAdminRequired`).
 
 | # | Category | Count | Cloud API Ready | Baileys-Only | Status |
 |---|----------|-------|-----------------|--------------|--------|
@@ -18,8 +18,8 @@ All **469 commands** across **15 categories** are registered in `apps/bot-api/sr
 | 12 | `TOOLS` | 40 | 40 | 0 | Implemented |
 | 13 | `MAKER` | 26 | 26 | 0 | Implemented |
 | 14 | `GROUP` | 101 | 0 | 101 | Metadata + Safe Adapter Guard |
-| 15 | `OWNER` | 72 | 31 | 41 | Implemented (Cloud) / Guarded (Baileys) |
-| **Total** | **15 Categories** | **469** | **327** | **142** | **Verified** |
+| 15 | `OWNER` | 73 | 31 | 42 | Implemented (Cloud) / Guarded (Baileys) |
+| **Total** | **15 Categories** | **470** | **327** | **143** | **Verified** |
 
 ## Phase Verification Checklist
 

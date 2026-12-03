@@ -71,7 +71,7 @@ function PublicShowcaseHome() {
               SPY WhatsApp Bot Platform
             </CardTitle>
             <CardDescription className="max-w-2xl">
-              Jelajahi {commandsData?.total ?? 469} command WhatsApp siap pakai atau buat bot
+              Jelajahi {commandsData?.total ?? 470} command WhatsApp siap pakai atau buat bot
               WhatsApp milikmu sendiri langsung dari browser via QR Code & Pairing Code tanpa
               mengganggu akun admin utama.
             </CardDescription>
@@ -81,7 +81,7 @@ function PublicShowcaseHome() {
             <Button asChild size="sm" variant="outline" className="gap-1.5">
               <Link to="/commands">
                 <TerminalSquare className="size-4" />
-                Lihat {commandsData?.total ?? 469} Commands
+                Lihat {commandsData?.total ?? 470} Commands
               </Link>
             </Button>
             {auth?.authRequired ? (
@@ -105,11 +105,11 @@ function PublicShowcaseHome() {
               Total Showcase Commands
             </div>
             <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {commandsData?.total ?? 469}
+              {commandsData?.total ?? 470}
             </div>
             <p className="text-[11px] text-muted-foreground">
               {commandsData?.cloudApiSupported ?? 327} Cloud API •{' '}
-              {commandsData?.baileysOnly ?? 142} Baileys Group/Owner
+              {commandsData?.baileysOnly ?? 143} Baileys Group/Owner
             </p>
           </div>
 

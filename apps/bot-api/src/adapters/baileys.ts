@@ -378,6 +378,26 @@ export class BaileysAdapter implements MessagingAdapter {
     }
   }
 
+  private getSelfRecoveryJid(sock: WASocket): string | null {
+    const sockPhone = sock.user?.id ? this.extractPhone(sock.user.id) : '';
+    if (sockPhone) return `${sockPhone}@s.whatsapp.net`;
+    const ownerPhone = this.ownerNumbers?.()[0];
+    return ownerPhone ? this.toJid(ownerPhone) : null;
+  }
+
+  private isRecentForSelfCache(msg: WAMessage): boolean {
+    const rawTs = msg.messageTimestamp;
+    if (rawTs == null) return true;
+    const sec =
+      typeof rawTs === 'number'
+        ? rawTs
+        : typeof rawTs === 'object' && 'toNumber' in rawTs
+          ? rawTs.toNumber()
+          : Number(rawTs);
+    if (!Number.isFinite(sec) || sec <= 0) return true;
+    return Math.floor(Date.now() / 1000) - sec <= 900;
+  }
+
   private async handleRevoke(
     sock: WASocket,
     chatId: string,
@@ -388,77 +408,102 @@ export class BaileysAdapter implements MessagingAdapter {
     if (!this.automation.markRevokeHandled(this.namespace, targetId)) return;
 
     const cached = this.automation.getCachedMessage(this.namespace, chatId, targetId);
-    if (!cached || cached.fromMe) return;
+    if (!cached) return;
 
     const rootState = await this.automation.getState(this.namespace);
-    if (cached.isGroup) {
-      const grp = await this.automation.getGroupState(this.namespace, chatId);
-      if (!grp.antidelete) return;
-    } else if (!rootState.antideletepc) {
-      return;
-    }
+    let destJid = chatId;
+    let mentions: string[] = [actorJid.includes('@') ? actorJid : cached.senderJid];
+    let header: string;
 
-    const senderTag = `@${cached.senderPhone}`;
-    const actorMention = actorJid.includes('@') ? actorJid : cached.senderJid;
-    const header = [
-      `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
-      `• Pengirim: ${senderTag} (${cached.senderName})`,
-      cached.text ? `• Isi Pesan:\n${cached.text}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    if (cached.fromMe) {
+      if (!rootState.antideleteself) return;
+      const selfTargetJid = this.getSelfRecoveryJid(sock);
+      if (!selfTargetJid) return;
+      destJid = selfTargetJid;
+      mentions = [];
+
+      let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
+      if (cached.isGroup) {
+        const meta = await sock.groupMetadata(chatId).catch(() => null);
+        locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
+      }
+
+      header = [
+        '🗂️ *BACKUP SELF-DELETE*',
+        `• Asal: ${locationLabel}`,
+        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    } else {
+      if (cached.isGroup) {
+        const grp = await this.automation.getGroupState(this.namespace, chatId);
+        if (!grp.antidelete) return;
+      } else if (!rootState.antideletepc) {
+        return;
+      }
+
+      const senderTag = `@${cached.senderPhone}`;
+      header = [
+        `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
+        `• Pengirim: ${senderTag} (${cached.senderName})`,
+        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
 
     if (cached.mediaBufferB64 && cached.mediaType) {
       const buf = Buffer.from(cached.mediaBufferB64, 'base64');
       if (cached.mediaType === 'image') {
-        const sent = await sock.sendMessage(chatId, {
+        const sent = await sock.sendMessage(destJid, {
           image: buf,
           caption: header,
-          mentions: [actorMention],
+          mentions,
         });
         this.trackSentId(sent?.key.id);
         return;
       }
       if (cached.mediaType === 'video') {
-        const sent = await sock.sendMessage(chatId, {
+        const sent = await sock.sendMessage(destJid, {
           video: buf,
           caption: header,
-          mentions: [actorMention],
+          mentions,
         });
         this.trackSentId(sent?.key.id);
         return;
       }
       if (cached.mediaType === 'sticker') {
-        const s1 = await sock.sendMessage(chatId, { text: header, mentions: [actorMention] });
+        const s1 = await sock.sendMessage(destJid, { text: header, mentions });
         this.trackSentId(s1?.key.id);
-        const s2 = await sock.sendMessage(chatId, { sticker: buf });
+        const s2 = await sock.sendMessage(destJid, { sticker: buf });
         this.trackSentId(s2?.key.id);
         return;
       }
       if (cached.mediaType === 'audio') {
-        const s1 = await sock.sendMessage(chatId, { text: header, mentions: [actorMention] });
+        const s1 = await sock.sendMessage(destJid, { text: header, mentions });
         this.trackSentId(s1?.key.id);
-        const s2 = await sock.sendMessage(chatId, {
+        const s2 = await sock.sendMessage(destJid, {
           audio: buf,
           mimetype: cached.mimeType ?? 'audio/mp4',
         });
         this.trackSentId(s2?.key.id);
         return;
       }
-      const sDoc = await sock.sendMessage(chatId, {
+      const sDoc = await sock.sendMessage(destJid, {
         document: buf,
         mimetype: cached.mimeType ?? 'application/octet-stream',
         fileName: cached.fileName ?? 'deleted-file',
         caption: header,
-        mentions: [actorMention],
+        mentions,
       });
       this.trackSentId(sDoc?.key.id);
       return;
     }
 
-    const sent = await sock.sendMessage(chatId, {
-      text: header || `🗑️ *ANTI-DELETE*: Pesan ditarik oleh ${senderTag}.`,
-      mentions: [actorMention],
+    const sent = await sock.sendMessage(destJid, {
+      text: header || `🗑️ *ANTI-DELETE*: Pesan ditarik oleh @${cached.senderPhone}.`,
+      mentions,
     });
     this.trackSentId(sent?.key.id);
   }
@@ -624,7 +669,12 @@ export class BaileysAdapter implements MessagingAdapter {
       if (protoMsg) return;
     }
 
-    if (upsertType !== 'notify') return;
+    const shouldCacheAppendSelf =
+      upsertType === 'append' &&
+      Boolean(msg.key.fromMe && rootState?.antideleteself) &&
+      this.isRecentForSelfCache(msg);
+
+    if (upsertType !== 'notify' && !shouldCacheAppendSelf) return;
 
     const participantJid = isGroup ? (msg.key.participant ?? remoteJid) : remoteJid;
     const senderPhone = this.extractPhone(participantJid);
@@ -632,7 +682,7 @@ export class BaileysAdapter implements MessagingAdapter {
     const isOwner = this.isBotOwner(senderPhone);
 
     // 3. Auto-Read incoming messages when enabled
-    if (rootState?.autoread && !msg.key.fromMe) {
+    if (upsertType === 'notify' && rootState?.autoread && !msg.key.fromMe) {
       await sock.readMessages([msg.key]).catch(() => {});
     }
 
@@ -708,7 +758,7 @@ export class BaileysAdapter implements MessagingAdapter {
       }
     }
 
-    // 5. Cache incoming message for anti-delete & anti-edit
+    // 5. Cache incoming/outgoing message for anti-delete & anti-edit
     if (this.automation && msg.key.id) {
       this.automation.cacheMessage(this.namespace, {
         id: msg.key.id,
@@ -730,6 +780,8 @@ export class BaileysAdapter implements MessagingAdapter {
         rawMessage: msg,
       });
     }
+
+    if (upsertType !== 'notify') return;
 
     // 6. Group real-time automations (view-once, captcha, moderation, stats, afk, auto-list)
     if (this.automation && isGroup && !msg.key.fromMe) {

@@ -122,6 +122,7 @@ export interface GlobalBotSettingsState {
   anticall: boolean;
   readsw: boolean;
   antideletepc: boolean;
+  antideleteself: boolean;
   markonline: boolean;
   onlygroup: boolean;
   onlyindo: boolean;
@@ -205,6 +206,7 @@ function createDefaultState(): GlobalBotSettingsState {
     anticall: false,
     readsw: false,
     antideletepc: false,
+    antideleteself: false,
     markonline: true,
     onlygroup: false,
     onlyindo: false,
