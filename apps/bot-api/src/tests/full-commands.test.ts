@@ -1,4 +1,5 @@
 import type { WASocket } from '@whiskeysockets/baileys';
+import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { BaileysAdapter } from '../adapters/baileys.js';
 import { SimulatorAdapter } from '../adapters/simulator.js';
@@ -402,5 +403,242 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     );
     expect(deletedCall).toBe(true);
     expect(warnedCall).toBe(true);
+  });
+
+  it('detects Location, Catalog/Order/Payment, Quoted Fake-Reply, and Corrupt WebP Sticker bugs with zero false positives', async () => {
+    // Generate real valid 512x512 WebP stickers (lossy & lossless alpha -> VP8X) -> must pass!
+    const validLossyWebp = await sharp({
+      create: { width: 512, height: 512, channels: 3, background: { r: 30, g: 144, b: 255 } },
+    })
+      .webp()
+      .toBuffer();
+    const validLosslessWebp = await sharp({
+      create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .webp({ lossless: true })
+      .toBuffer();
+
+    expect(
+      detectVirtexPayload(
+        { stickerMessage: { mimetype: 'image/webp', width: 512, height: 512 } },
+        '',
+        null,
+        validLossyWebp,
+      ).detected,
+    ).toBe(false);
+    expect(
+      detectVirtexPayload(
+        { stickerMessage: { mimetype: 'image/webp', width: 512, height: 512 } },
+        '',
+        null,
+        validLosslessWebp,
+      ).detected,
+    ).toBe(false);
+
+    // Safe normal location, order, product, and normal reply -> must pass!
+    expect(
+      detectVirtexPayload(
+        { locationMessage: { degreesLatitude: -6.2088, degreesLongitude: 106.8456, name: 'Monas' } },
+        '',
+      ).detected,
+    ).toBe(false);
+    expect(
+      detectVirtexPayload(
+        { orderMessage: { orderId: 'ORD-1', itemCount: 2, orderTitle: 'Kopi Susu' } },
+        '',
+      ).detected,
+    ).toBe(false);
+    expect(
+      detectVirtexPayload(
+        {
+          extendedTextMessage: {
+            text: 'Setuju kak!',
+            contextInfo: {
+              stanzaId: '3EB0NORMAL123',
+              quotedMessage: { conversation: 'Besok meeting jam 9 ya' },
+            },
+          },
+        },
+        'Setuju kak!',
+      ).detected,
+    ).toBe(false);
+
+    // 1. Bug Lokasi: invalid lat/lng, NaN, and Zalgo inside location name
+    expect(
+      detectVirtexPayload({ locationMessage: { degreesLatitude: 999, degreesLongitude: 106.8 } }, ''),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload({ liveLocationMessage: { degreesLatitude: Number.NaN } }, ''),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        { locationMessage: { degreesLatitude: -6.2, degreesLongitude: 106.8, name: `X${'\u0301'.repeat(8)}` } },
+        '',
+      ),
+    ).toMatchObject({ detected: true });
+
+    // 2. Bug Katalog / Order / RequestPayment
+    expect(
+      detectVirtexPayload({ orderMessage: { itemCount: -5 } }, ''),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload({ productMessage: { product: { title: 'B'.repeat(1600) } } }, ''),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        { requestPaymentMessage: { noteMessage: { conversation: 'Z'.repeat(3600) } } },
+        '',
+      ),
+    ).toMatchObject({ detected: true });
+
+    // 3. Bug Quoted / Fake Reply Crash & Nested chain & externalAdReply
+    expect(
+      detectVirtexPayload(
+        {
+          extendedTextMessage: {
+            text: 'p',
+            contextInfo: { quotedMessage: { conversation: 'V'.repeat(4000) } },
+          },
+        },
+        'p',
+      ),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        {
+          extendedTextMessage: {
+            text: 'hi',
+            contextInfo: {
+              stanzaId: 'S'.repeat(150),
+              quotedMessage: { conversation: 'ok' },
+            },
+          },
+        },
+        'hi',
+      ),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        {
+          extendedTextMessage: {
+            text: 'promo',
+            contextInfo: { externalAdReply: { title: `Ad${'\u200B'.repeat(50)}` } },
+          },
+        },
+        'promo',
+      ),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        {
+          extendedTextMessage: {
+            text: 'layer0',
+            contextInfo: {
+              quotedMessage: {
+                extendedTextMessage: {
+                  text: 'layer1',
+                  contextInfo: {
+                    quotedMessage: {
+                      extendedTextMessage: {
+                        text: 'layer2',
+                        contextInfo: { quotedMessage: { conversation: 'layer3' } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        'layer0',
+      ),
+    ).toMatchObject({ detected: true });
+
+    // 4. Bug Stiker / WebP Corrupt & Decompression Bomb
+    expect(
+      detectVirtexPayload(
+        { stickerMessage: { mimetype: 'image/webp', width: 999999, height: 512 } },
+        '',
+      ),
+    ).toMatchObject({ detected: true });
+    expect(
+      detectVirtexPayload(
+        { stickerMessage: { mimetype: 'image/webp' } },
+        '',
+        null,
+        Buffer.from('NOT_A_VALID_WEBP_FILE_BYTES'),
+      ),
+    ).toMatchObject({ detected: true });
+
+    // Craft fake VP8X WebP claiming 65535x65535 pixels
+    const vp8xBomb = Buffer.alloc(30);
+    vp8xBomb.write('RIFF', 0, 'ascii');
+    vp8xBomb.writeUInt32LE(22, 4);
+    vp8xBomb.write('WEBP', 8, 'ascii');
+    vp8xBomb.write('VP8X', 12, 'ascii');
+    vp8xBomb.writeUInt32LE(10, 16);
+    vp8xBomb[24] = 0xff;
+    vp8xBomb[25] = 0xff;
+    vp8xBomb[26] = 0x00; // 65536 width
+    vp8xBomb[27] = 0xff;
+    vp8xBomb[28] = 0xff;
+    vp8xBomb[29] = 0x00; // 65536 height
+    expect(
+      detectVirtexPayload({ stickerMessage: { mimetype: 'image/webp' } }, '', null, vp8xBomb),
+    ).toMatchObject({ detected: true });
+
+    // 5. End-to-end BaileysAdapter blocks fake-quoted bomb & invalid location in group
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const gid = '120363000111@g.us';
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antivirtex on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+    };
+
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'loc_bug_1',
+          fromMe: false,
+          participant: '6285711223344@s.whatsapp.net',
+        },
+        pushName: 'Bugger',
+        message: { locationMessage: { degreesLatitude: 888, degreesLongitude: -999 } },
+      },
+      'notify',
+    );
+
+    const locWarned = sendMessage.mock.calls.some(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('koordinat lintang lokasi invalid'),
+    );
+    expect(locWarned).toBe(true);
   });
 });

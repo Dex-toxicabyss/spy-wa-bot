@@ -92,7 +92,11 @@ function getContextInfo(m?: proto.IMessage | null) {
     m.pollCreationMessageV2?.contextInfo ??
     m.pollCreationMessageV3?.contextInfo ??
     m.buttonsMessage?.contextInfo ??
-    m.listMessage?.contextInfo
+    m.listMessage?.contextInfo ??
+    m.locationMessage?.contextInfo ??
+    m.liveLocationMessage?.contextInfo ??
+    m.productMessage?.contextInfo ??
+    m.orderMessage?.contextInfo
   );
 }
 
@@ -793,7 +797,7 @@ export class BaileysAdapter implements MessagingAdapter {
           let violation: string | null = null;
           const lower = textBody.toLowerCase();
           const virtexHit = grp.antivirtex
-            ? detectVirtexPayload(unwrapped, textBody, ctxInfo)
+            ? detectVirtexPayload(unwrapped, textBody, ctxInfo, mediaBuffer)
             : null;
 
           if (virtexHit?.detected) {
