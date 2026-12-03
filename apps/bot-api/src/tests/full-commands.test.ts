@@ -946,5 +946,81 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[1].text.includes('Chat ketiga tanpa JID admin'),
       ),
     ).toBe(true);
+
+    // 5. Own (fromMe: true) chat synced via 'append' even with !antideleteself OFF is recovered in group when deleted by another Admin!
+    expect((await automation.getState('main')).antideleteself).toBe(false);
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'own_append_1', fromMe: true },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+        message: { conversation: 'Chat GW yang dihapus admin' },
+      },
+      'append',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'rev_own_adm_1', fromMe: false, participant: otherAdminJid },
+        message: {
+          protocolMessage: {
+            key: { remoteJid: gid, id: 'own_append_1', fromMe: true },
+            type: 0,
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Pengirim: @6281234567890') &&
+          c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
+          c[1].text.includes('Chat GW yang dihapus admin'),
+      ),
+    ).toBe(true);
+
+    // 6. Disappearing-message (ephemeralMessage) wrapped revoke by Admin is also unwrapped and caught
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'eph_msg_1', fromMe: false, participant: memberJid },
+        pushName: 'Member A',
+        message: {
+          ephemeralMessage: {
+            message: { conversation: 'Pesan disappearing yang dihapus admin' },
+          },
+        },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'rev_eph_1', fromMe: false, participant: otherAdminJid },
+        message: {
+          ephemeralMessage: {
+            message: {
+              protocolMessage: {
+                key: { remoteJid: gid, id: 'eph_msg_1', fromMe: false, participant: memberJid },
+                type: 0,
+              },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
+          c[1].text.includes('Pesan disappearing yang dihapus admin'),
+      ),
+    ).toBe(true);
   });
 });

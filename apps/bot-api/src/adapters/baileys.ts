@@ -59,6 +59,10 @@ function unwrapMessageContent(
     return unwrapMessageContent(msg.viewOnceMessageV2Extension.message);
   }
   if (msg.editedMessage?.message) return unwrapMessageContent(msg.editedMessage.message);
+  if (msg.deviceSentMessage?.message) return unwrapMessageContent(msg.deviceSentMessage.message);
+  if (msg.documentWithCaptionMessage?.message) {
+    return unwrapMessageContent(msg.documentWithCaptionMessage.message);
+  }
   return msg;
 }
 
@@ -361,9 +365,15 @@ export class BaileysAdapter implements MessagingAdapter {
               u.key.participant ??
               stubJid ??
               chatId;
-            await this.handleRevoke(sock, chatId, targetMsgId, actorJid, isAdminRevoke).catch(
-              () => {},
-            );
+            const actorAltJid = u.update.key?.participantAlt ?? u.key.participantAlt;
+            await this.handleRevoke(
+              sock,
+              chatId,
+              targetMsgId,
+              actorJid,
+              isAdminRevoke,
+              actorAltJid,
+            ).catch(() => {});
           }
         }
       });
@@ -416,86 +426,38 @@ export class BaileysAdapter implements MessagingAdapter {
     return Math.floor(Date.now() / 1000) - sec <= 900;
   }
 
-  private async handleRevoke(
+  private isSameIdentity(
+    aJid: string | undefined,
+    aAltJid: string | undefined,
+    bJid: string | undefined,
+    bAltJid: string | undefined,
+  ): boolean {
+    const aPhones = [aJid, aAltJid]
+      .filter((x): x is string => Boolean(x?.includes('@')))
+      .map((x) => this.extractPhone(x));
+    const bPhones = new Set(
+      [bJid, bAltJid]
+        .filter((x): x is string => Boolean(x?.includes('@')))
+        .map((x) => this.extractPhone(x)),
+    );
+    return aPhones.some((p) => bPhones.has(p));
+  }
+
+  private pickDisplayPhone(primaryJid: string, altJid?: string): string {
+    const preferred =
+      altJid && (altJid.endsWith('@s.whatsapp.net') || altJid.endsWith('@c.us'))
+        ? altJid
+        : primaryJid;
+    return this.extractPhone(preferred);
+  }
+
+  private async sendRevokePayload(
     sock: WASocket,
-    chatId: string,
-    targetId: string,
-    actorJid: string,
-    isAdminRevoke = false,
+    destJid: string,
+    header: string,
+    mentions: string[],
+    cached: CachedWaMessage,
   ): Promise<void> {
-    if (!this.automation) return;
-    if (!this.automation.markRevokeHandled(this.namespace, targetId)) return;
-
-    const cached = this.automation.getCachedMessage(this.namespace, chatId, targetId);
-    if (!cached) return;
-
-    const rootState = await this.automation.getState(this.namespace);
-    const actorPhone = actorJid.includes('@') ? this.extractPhone(actorJid) : '';
-    const deletedByOtherAdmin =
-      cached.isGroup &&
-      actorJid !== chatId &&
-      Boolean(actorPhone) &&
-      actorPhone !== cached.senderPhone;
-
-    let destJid = chatId;
-    let mentions: string[] = [];
-    let header: string;
-
-    if (cached.fromMe) {
-      if (!rootState.antideleteself) return;
-      const selfTargetJid = this.getSelfRecoveryJid(sock);
-      if (!selfTargetJid) return;
-      destJid = selfTargetJid;
-
-      let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
-      if (cached.isGroup) {
-        const meta = await sock.groupMetadata(chatId).catch(() => null);
-        locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
-      }
-
-      const deletedByLine = deletedByOtherAdmin
-        ? `• Dihapus oleh Admin: +${actorPhone}`
-        : isAdminRevoke
-          ? '• Dihapus oleh: Admin Grup'
-          : '';
-
-      header = [
-        '🗂️ *BACKUP SELF-DELETE*',
-        `• Asal: ${locationLabel}`,
-        deletedByLine,
-        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    } else {
-      if (cached.isGroup) {
-        const grp = await this.automation.getGroupState(this.namespace, chatId);
-        if (!grp.antidelete) return;
-      } else if (!rootState.antideletepc) {
-        return;
-      }
-
-      mentions = deletedByOtherAdmin
-        ? Array.from(new Set([cached.senderJid, actorJid]))
-        : [cached.senderJid];
-
-      const senderTag = `@${cached.senderPhone}`;
-      const deletedByLine = deletedByOtherAdmin
-        ? `• Dihapus oleh Admin: @${actorPhone}`
-        : isAdminRevoke
-          ? '• Dihapus oleh: Admin Grup'
-          : '';
-
-      header = [
-        `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
-        `• Pengirim: ${senderTag} (${cached.senderName})`,
-        deletedByLine,
-        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    }
-
     if (cached.mediaBufferB64 && cached.mediaType) {
       const buf = Buffer.from(cached.mediaBufferB64, 'base64');
       if (cached.mediaType === 'image') {
@@ -549,6 +511,90 @@ export class BaileysAdapter implements MessagingAdapter {
       mentions,
     });
     this.trackSentId(sent?.key.id);
+  }
+
+  private async handleRevoke(
+    sock: WASocket,
+    chatId: string,
+    targetId: string,
+    actorJid: string,
+    isAdminRevoke = false,
+    actorAltJid?: string,
+  ): Promise<void> {
+    if (!this.automation) return;
+
+    const cached = this.automation.getCachedMessage(this.namespace, chatId, targetId);
+    if (!cached) return;
+    if (!this.automation.markRevokeHandled(this.namespace, targetId)) return;
+
+    const rootState = await this.automation.getState(this.namespace);
+    const grp = cached.isGroup ? await this.automation.getGroupState(this.namespace, chatId) : null;
+    const actorKnown = actorJid !== chatId && actorJid.includes('@');
+    const deletedByDifferentActor =
+      actorKnown &&
+      !this.isSameIdentity(actorJid, actorAltJid, cached.senderJid, cached.senderAltJid);
+    const deletedByOtherAdmin = cached.isGroup && (deletedByDifferentActor || isAdminRevoke);
+    const actorPhone = actorKnown ? this.pickDisplayPhone(actorJid, actorAltJid) : '';
+
+    // 1. Standard group/PC anti-delete (fires for others' messages, OR our own message if deleted by another admin in group!)
+    const shouldReplayInChat =
+      (!cached.fromMe && (cached.isGroup ? Boolean(grp?.antidelete) : rootState.antideletepc)) ||
+      (cached.fromMe && cached.isGroup && deletedByOtherAdmin && Boolean(grp?.antidelete));
+
+    if (shouldReplayInChat) {
+      const mentions =
+        deletedByDifferentActor && actorKnown
+          ? Array.from(new Set([cached.senderJid, actorJid]))
+          : [cached.senderJid];
+
+      const deletedByLine =
+        deletedByDifferentActor && actorPhone
+          ? `• Dihapus oleh Admin: @${actorPhone}`
+          : isAdminRevoke
+            ? '• Dihapus oleh: Admin Grup'
+            : '';
+
+      const header = [
+        `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
+        `• Pengirim: @${cached.senderPhone} (${cached.senderName})`,
+        deletedByLine,
+        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await this.sendRevokePayload(sock, chatId, header, mentions, cached);
+    }
+
+    // 2. Private self-delete backup to owner/self DM when antideleteself is active
+    if (cached.fromMe && rootState.antideleteself) {
+      const selfTargetJid = this.getSelfRecoveryJid(sock);
+      if (!selfTargetJid) return;
+
+      let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
+      if (cached.isGroup) {
+        const meta = await sock.groupMetadata(chatId).catch(() => null);
+        locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
+      }
+
+      const deletedByLine =
+        deletedByDifferentActor && actorPhone
+          ? `• Dihapus oleh Admin: +${actorPhone}`
+          : isAdminRevoke
+            ? '• Dihapus oleh: Admin Grup'
+            : '';
+
+      const selfHeader = [
+        '🗂️ *BACKUP SELF-DELETE*',
+        `• Asal: ${locationLabel}`,
+        deletedByLine,
+        cached.text ? `• Isi Pesan:\n${cached.text}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await this.sendRevokePayload(sock, selfTargetJid, selfHeader, [], cached);
+    }
   }
 
   private async handleGroupParticipantsUpdate(
@@ -686,7 +732,8 @@ export class BaileysAdapter implements MessagingAdapter {
             (p): p is string => typeof p === 'string',
           )
         : [];
-      const protoKey = msg.message?.protocolMessage?.key;
+      const protoKey =
+        msg.message?.protocolMessage?.key ?? unwrapMessageContent(msg.message)?.protocolMessage?.key;
       const matchedCachedId = stubParams.find((p) =>
         Boolean(this.automation?.getCachedMessage(this.namespace, remoteJid, p)),
       );
@@ -700,6 +747,7 @@ export class BaileysAdapter implements MessagingAdapter {
           targetId,
           actorJid,
           rawStub === WAMessageStubType.ADMIN_REVOKE,
+          msg.key.participantAlt,
         );
       }
       return;
@@ -708,17 +756,27 @@ export class BaileysAdapter implements MessagingAdapter {
     const rawMsgContent = msg.message;
     if (!rawMsgContent) return;
 
-    // 1. Detect Revoke (protocolMessage.type === 0)
-    const protoMsg = rawMsgContent.protocolMessage;
+    const unwrapped = unwrapMessageContent(rawMsgContent);
+
+    // 1. Detect Revoke (protocolMessage.type === 0, directly or wrapped inside ephemeral/deviceSent)
+    const protoMsg = rawMsgContent.protocolMessage ?? unwrapped?.protocolMessage;
     if (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) {
       const targetParticipant = protoMsg.key.participant ?? '';
       const actorJid = msg.participant ?? msg.key.participant ?? remoteJid;
+      const actorAltJid = msg.key.participantAlt;
       const isAdminRevoke = Boolean(
         targetParticipant &&
           actorJid !== remoteJid &&
-          this.extractPhone(targetParticipant) !== this.extractPhone(actorJid),
+          !this.isSameIdentity(actorJid, actorAltJid, targetParticipant, undefined),
       );
-      await this.handleRevoke(sock, remoteJid, protoMsg.key.id, actorJid, isAdminRevoke);
+      await this.handleRevoke(
+        sock,
+        remoteJid,
+        protoMsg.key.id,
+        actorJid,
+        isAdminRevoke,
+        actorAltJid,
+      );
       return;
     }
 
@@ -744,15 +802,21 @@ export class BaileysAdapter implements MessagingAdapter {
       if (protoMsg) return;
     }
 
-    const shouldCacheAppendSelf =
-      upsertType === 'append' &&
-      Boolean(msg.key.fromMe && rootState?.antideleteself) &&
-      this.isRecentForSelfCache(msg);
+    const shouldCacheRecentAppend = upsertType === 'append' && this.isRecentForSelfCache(msg);
+    if (upsertType !== 'notify' && !shouldCacheRecentAppend) return;
 
-    if (upsertType !== 'notify' && !shouldCacheAppendSelf) return;
-
-    const participantJid = isGroup ? (msg.key.participant ?? remoteJid) : remoteJid;
-    const senderPhone = this.extractPhone(participantJid);
+    const fallbackSelfJid = msg.key.fromMe
+      ? (this.getSelfRecoveryJid(sock) ?? remoteJid)
+      : remoteJid;
+    const participantJid = isGroup
+      ? (msg.key.participant ?? fallbackSelfJid)
+      : fallbackSelfJid;
+    const sockLid = msg.key.fromMe
+      ? ((sock.user as { lid?: string } | undefined)?.lid ?? undefined)
+      : undefined;
+    const participantAltJid =
+      (isGroup ? msg.key.participantAlt : msg.key.remoteJidAlt) ?? sockLid;
+    const senderPhone = this.pickDisplayPhone(participantJid, participantAltJid);
     const senderName = msg.pushName || senderPhone;
     const isOwner = this.isBotOwner(senderPhone);
 
@@ -761,7 +825,6 @@ export class BaileysAdapter implements MessagingAdapter {
       await sock.readMessages([msg.key]).catch(() => {});
     }
 
-    const unwrapped = unwrapMessageContent(rawMsgContent);
     const textBody = extractTextFromWAMessage(rawMsgContent);
     const ctxInfo = getContextInfo(unwrapped);
 
@@ -811,7 +874,7 @@ export class BaileysAdapter implements MessagingAdapter {
     }
 
     // If current msg has no media but quotes a message with media, extract quoted media too!
-    if (!mediaBase64 && ctxInfo?.quotedMessage) {
+    if (upsertType === 'notify' && !mediaBase64 && ctxInfo?.quotedMessage) {
       const qm = unwrapMessageContent(ctxInfo.quotedMessage);
       if (qm?.imageMessage || qm?.stickerMessage) {
         try {
@@ -839,6 +902,7 @@ export class BaileysAdapter implements MessagingAdapter {
         id: msg.key.id,
         chatId: remoteJid,
         senderJid: participantJid,
+        senderAltJid: participantAltJid,
         senderPhone,
         senderName,
         isGroup,

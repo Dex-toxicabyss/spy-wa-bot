@@ -6,6 +6,7 @@ export interface CachedWaMessage {
   id: string;
   chatId: string;
   senderJid: string;
+  senderAltJid?: string;
   senderPhone: string;
   senderName: string;
   isGroup: boolean;
