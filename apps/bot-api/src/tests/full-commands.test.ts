@@ -1702,7 +1702,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     ).toBe(true);
   });
 
-  it('re-recovers bot anti-delete replies deleted rapidly by group admin up to 10x and catches out-of-order early revokes', async () => {
+  it('re-recovers bot anti-delete & anti-edit replies deleted by group admin up to 100x and catches out-of-order early events', async () => {
     const { store, dispatcher, automation } = buildTestHarness();
     await store.initialize([...COMMAND_CATALOG]);
 
@@ -1774,27 +1774,27 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     const recoveryIds: string[] = [await lastSentId()];
     expect(recoveryIds[0]).toBeTruthy();
 
-    // Admin keeps deleting bot's recovery message 9 more times (#2/10 through #10/10)
-    for (let step = 2; step <= 10; step++) {
+    // Admin keeps deleting bot's recovery message up to 100 times (#2/100 through #100/100)
+    for (let step = 2; step <= 100; step++) {
       const prevRecId = recoveryIds[recoveryIds.length - 1]!;
       await internal.handleRevoke(socket, gid, prevRecId, adminJid, true);
       recoveryIds.push(await lastSentId());
     }
 
-    const tenthTextCall = sendMessage.mock.calls.find(
+    const hundredthTextCall = sendMessage.mock.calls.find(
       (c) =>
         c[0] === gid &&
         typeof c[1]?.text === 'string' &&
-        c[1].text.includes('ANTI-DELETE GRUP (#10/10)') &&
+        c[1].text.includes('ANTI-DELETE GRUP (#100/100)') &&
         c[1].text.includes('Bukti penting tidak boleh hilang'),
     );
-    expect(tenthTextCall).toBeTruthy();
-    expect(tenthTextCall?.[1]?.text.match(/ANTI-DELETE GRUP/g)?.length).toBe(1);
+    expect(hundredthTextCall).toBeTruthy();
+    expect(hundredthTextCall?.[1]?.text.match(/ANTI-DELETE GRUP/g)?.length).toBe(1);
 
-    // 11th delete of #10/10 stops cleanly without infinite spam
-    const callsBefore11 = sendMessage.mock.calls.length;
+    // 101st delete of #100/100 stops cleanly without infinite spam
+    const callsBefore101 = sendMessage.mock.calls.length;
     await internal.handleRevoke(socket, gid, recoveryIds[recoveryIds.length - 1]!, adminJid, true);
-    expect(sendMessage.mock.calls.length).toBe(callsBefore11);
+    expect(sendMessage.mock.calls.length).toBe(callsBefore101);
 
     // 2. Out-of-order early admin revoke (revoke arrives before message finishes upserting) still recovers immediately
     await internal.handleRevoke(socket, gid, 'early_race_msg_1', adminJid, true);
@@ -1814,6 +1814,70 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Pesan super cepat'),
+      ),
+    ).toBe(true);
+
+    // 3. !antiedit catches ephemeralMessage-wrapped edits AND if admin deletes the bot's ANTI-EDIT alert, anti-delete re-recovers it!
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antiedit on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'eph_orig_1', fromMe: false, participant: memberJid },
+        pushName: 'Raffa',
+        message: { ephemeralMessage: { message: { conversation: 'Harga 1jt fix' } } },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'eph_edit_ev_1', fromMe: false, participant: memberJid },
+        message: {
+          ephemeralMessage: {
+            message: {
+              editedMessage: {
+                message: {
+                  protocolMessage: {
+                    key: { remoteJid: gid, id: 'eph_orig_1', fromMe: false, participant: memberJid },
+                    type: 14,
+                    editedMessage: { conversation: 'Harga 100k aja' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+
+    const antiEditReplyId = await lastSentId();
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-EDIT GRUP') &&
+          c[1].text.includes('Harga 1jt fix') &&
+          c[1].text.includes('Harga 100k aja'),
+      ),
+    ).toBe(true);
+
+    await internal.handleRevoke(socket, gid, antiEditReplyId, adminJid, true);
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-DELETE GRUP (#2/100)') &&
+          c[1].text.includes('Harga 1jt fix'),
       ),
     ).toBe(true);
   });

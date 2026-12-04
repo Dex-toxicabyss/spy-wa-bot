@@ -60,14 +60,70 @@ const EARLY_REVOKE_TTL_MS = 15_000;
 const MAX_EARLY_REVOKES = 5_000;
 const REVOKE_MISS_RETRY_ATTEMPTS = 10;
 const GROUP_SUBJECT_CACHE_TTL_MS = 60_000;
-const MAX_RECOVERY_CHAIN_DEPTH = 10;
+const MAX_RECOVERY_CHAIN_DEPTH = 100;
 
-interface PendingEarlyRevoke {
-  chatId: string;
-  actorJid: string;
-  isAdminRevoke: boolean;
-  actorAltJid?: string;
-  expiresAt: number;
+type PendingEarlyEvent =
+  | {
+      kind: 'revoke';
+      chatId: string;
+      actorJid: string;
+      isAdminRevoke: boolean;
+      actorAltJid?: string;
+      expiresAt: number;
+    }
+  | {
+      kind: 'edit';
+      chatId: string;
+      payload: proto.IMessage;
+      expiresAt: number;
+    };
+
+function extractEditEnvelope(msg?: proto.IMessage | null): {
+  payload: proto.IMessage | null;
+  targetId?: string | null;
+  isStandalone: boolean;
+} {
+  let cur = msg;
+  for (let i = 0; i < 8 && cur; i++) {
+    if (cur.protocolMessage?.type === 14) {
+      return {
+        payload: cur.protocolMessage.editedMessage ?? null,
+        targetId: cur.protocolMessage.key?.id ?? null,
+        isStandalone: true,
+      };
+    }
+    if (cur.editedMessage?.message) {
+      const inner = cur.editedMessage.message;
+      const innerProto = inner.protocolMessage;
+      return {
+        payload: innerProto?.type === 14 ? (innerProto.editedMessage ?? inner) : inner,
+        targetId: innerProto?.key?.id ?? null,
+        isStandalone: true,
+      };
+    }
+    if (cur.ephemeralMessage?.message) {
+      cur = cur.ephemeralMessage.message;
+      continue;
+    }
+    if (cur.deviceSentMessage?.message) {
+      cur = cur.deviceSentMessage.message;
+      continue;
+    }
+    if (cur.viewOnceMessage?.message) {
+      cur = cur.viewOnceMessage.message;
+      continue;
+    }
+    if (cur.viewOnceMessageV2?.message) {
+      cur = cur.viewOnceMessageV2.message;
+      continue;
+    }
+    if (cur.viewOnceMessageV2Extension?.message) {
+      cur = cur.viewOnceMessageV2Extension.message;
+      continue;
+    }
+    break;
+  }
+  return { payload: null, targetId: null, isStandalone: false };
 }
 
 export function extractTextFromWAMessage(msg?: proto.IMessage | null): string {
@@ -125,7 +181,7 @@ export class BaileysAdapter implements MessagingAdapter {
   private readonly sentMessageIds = new Set<string>();
   private readonly processedViewOnceIds = new Set<string>();
   private readonly failedViewOnceIds = new Set<string>();
-  private readonly pendingEarlyRevokes = new Map<string, PendingEarlyRevoke>();
+  private readonly pendingEarlyEvents = new Map<string, PendingEarlyEvent>();
   private readonly groupSubjectCache = new Map<string, { subject: string; expiresAt: number }>();
   private readonly mediaBufferCache = new Map<string, { buffer: Buffer; mimeType: string }>();
 
@@ -383,19 +439,10 @@ export class BaileysAdapter implements MessagingAdapter {
             const targetMsgId = u.key.id;
             if (!chatId || !targetMsgId) return;
 
-            const unwrappedUpdateMsg = unwrapWaMessageContent(u.update.message);
-            const editedPayload =
-              u.update.message?.editedMessage?.message ??
-              unwrappedUpdateMsg?.editedMessage?.message ??
-              u.update.message?.protocolMessage?.editedMessage ??
-              unwrappedUpdateMsg?.protocolMessage?.editedMessage ??
-              null;
-            if (editedPayload) {
-              const editTargetId =
-                u.update.message?.editedMessage?.message?.protocolMessage?.key?.id ??
-                unwrappedUpdateMsg?.editedMessage?.message?.protocolMessage?.key?.id ??
-                targetMsgId;
-              await this.handleEdit(sock, chatId, editTargetId, editedPayload).catch((err) => {
+            const editEnv = extractEditEnvelope(u.update.message);
+            if (editEnv.payload) {
+              const editTargetId = editEnv.targetId ?? targetMsgId;
+              await this.handleEdit(sock, chatId, editTargetId, editEnv.payload).catch((err) => {
                 if (process.env.NODE_ENV !== 'test') {
                   console.error(`[SPY:Baileys] update edit error (${this.namespace}):`, err);
                 }
@@ -532,7 +579,7 @@ export class BaileysAdapter implements MessagingAdapter {
       timestamp: Date.now(),
       rawMessage: undefined,
     });
-    this.flushPendingEarlyRevoke(sock, sentId);
+    this.flushPendingEarlyEvents(sock, sentId);
   }
 
   private async sendRevokePayload(
@@ -632,11 +679,13 @@ export class BaileysAdapter implements MessagingAdapter {
       if (!pcEditEnabled) return;
     }
 
-    const oldCached = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
-    const resolvedPayload =
-      unwrapWaMessageContent(editedPayload)?.protocolMessage?.editedMessage ??
-      editedPayload.protocolMessage?.editedMessage ??
-      editedPayload;
+    const oldCached = await this.resolveCachedMessageWithRetry(chatId, targetId, {
+      kind: 'edit',
+      chatId,
+      payload: editedPayload,
+    });
+    const innerEdit = extractEditEnvelope(editedPayload);
+    const resolvedPayload = innerEdit.payload ?? editedPayload;
     const newText = extractTextFromWAMessage(resolvedPayload);
 
     if (!oldCached) {
@@ -647,66 +696,87 @@ export class BaileysAdapter implements MessagingAdapter {
     }
 
     const prevText = oldCached.text ?? '';
-    if (newText && prevText !== newText) {
+    if (Boolean(newText || prevText) && prevText !== newText) {
       const senderLabel = isGroup
         ? `@${oldCached.senderPhone}`
         : `@${oldCached.senderPhone} (${oldCached.senderName})`;
       const sent = await sock.sendMessage(chatId, {
-        text: `✏️ *ANTI-EDIT ${isGroup ? 'GRUP' : 'CHAT PRIBADI'}*\n• Pengirim: ${senderLabel}\n• Pesan Asli: "${prevText || '(tanpa teks/caption)'}"\n• Diedit Menjadi: "${newText}"`,
+        text: `✏️ *ANTI-EDIT ${isGroup ? 'GRUP' : 'CHAT PRIBADI'}*\n• Pengirim: ${senderLabel}\n• Pesan Asli: "${prevText || '(tanpa teks/caption)'}"\n• Diedit Menjadi: "${newText || '(kosong / caption dihapus)'}"`,
         mentions: [oldCached.senderJid],
       });
-      this.trackSentId(sent?.key.id);
+      const recoverySnapshot: CachedWaMessage = {
+        ...oldCached,
+        text: `Catatan Anti-Edit:\n• Pesan Asli: "${prevText || '(tanpa teks/caption)'}"\n• Diedit Menjadi: "${newText || '(kosong / caption dihapus)'}"`,
+      };
+      this.trackRecoverySentMessage(
+        sock,
+        chatId,
+        sent?.key.id,
+        recoverySnapshot,
+        isGroup ? 1 : undefined,
+      );
       this.automation.cacheMessage(this.namespace, { ...oldCached, text: newText });
     }
   }
 
-  private recordPendingEarlyRevoke(targetId: string, entry: PendingEarlyRevoke): void {
+  private earlyEventKeys(messageId: string): [string, string] {
+    return [`edit:${messageId}`, `revoke:${messageId}`];
+  }
+
+  private recordPendingEarlyEvent(key: string, entry: PendingEarlyEvent): void {
     const now = Date.now();
-    for (const [k, v] of this.pendingEarlyRevokes) {
-      if (v.expiresAt <= now) this.pendingEarlyRevokes.delete(k);
+    for (const [k, v] of this.pendingEarlyEvents) {
+      if (v.expiresAt <= now) this.pendingEarlyEvents.delete(k);
     }
-    this.pendingEarlyRevokes.set(targetId, entry);
-    if (this.pendingEarlyRevokes.size > MAX_EARLY_REVOKES) {
-      const oldest = this.pendingEarlyRevokes.keys().next().value;
-      if (oldest) this.pendingEarlyRevokes.delete(oldest);
+    this.pendingEarlyEvents.set(key, entry);
+    if (this.pendingEarlyEvents.size > MAX_EARLY_REVOKES) {
+      const oldest = this.pendingEarlyEvents.keys().next().value;
+      if (oldest) this.pendingEarlyEvents.delete(oldest);
     }
   }
 
-  private flushPendingEarlyRevoke(sock: WASocket, messageId?: string | null): void {
+  private flushPendingEarlyEvents(sock: WASocket, messageId?: string | null): void {
     if (!messageId) return;
-    const pending = this.pendingEarlyRevokes.get(messageId);
-    if (!pending) return;
-    this.pendingEarlyRevokes.delete(messageId);
-    if (pending.expiresAt <= Date.now()) return;
+    const now = Date.now();
+    for (const key of this.earlyEventKeys(messageId)) {
+      const pending = this.pendingEarlyEvents.get(key);
+      if (!pending) continue;
+      this.pendingEarlyEvents.delete(key);
+      if (pending.expiresAt <= now) continue;
 
-    void this.handleRevoke(
-      sock,
-      pending.chatId,
-      messageId,
-      pending.actorJid,
-      pending.isAdminRevoke,
-      pending.actorAltJid,
-    ).catch(() => {});
+      if (pending.kind === 'edit') {
+        void this.handleEdit(sock, pending.chatId, messageId, pending.payload).catch(() => {});
+      } else {
+        void this.handleRevoke(
+          sock,
+          pending.chatId,
+          messageId,
+          pending.actorJid,
+          pending.isAdminRevoke,
+          pending.actorAltJid,
+        ).catch(() => {});
+      }
+    }
   }
 
-  private async resolveCachedForRevoke(
+  private async resolveCachedMessageWithRetry(
     chatId: string,
     targetId: string,
-    pending: Omit<PendingEarlyRevoke, 'chatId' | 'expiresAt'>,
+    earlyEvent:
+      | { kind: 'revoke'; chatId: string; actorJid: string; isAdminRevoke: boolean; actorAltJid?: string }
+      | { kind: 'edit'; chatId: string; payload: proto.IMessage },
   ): Promise<CachedWaMessage | null> {
     if (!this.automation) return null;
+    const eventKey = `${earlyEvent.kind}:${targetId}`;
     const immediate = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
     if (immediate) {
-      this.pendingEarlyRevokes.delete(targetId);
+      this.pendingEarlyEvents.delete(eventKey);
       return immediate;
     }
 
-    // Admin/user deleted immediately or out-of-order: record early-revoke hook + 10x fast RAM/Redis probe
-    this.recordPendingEarlyRevoke(targetId, {
-      chatId,
-      actorJid: pending.actorJid,
-      isAdminRevoke: pending.isAdminRevoke,
-      actorAltJid: pending.actorAltJid,
+    // Immediate delete/edit or out-of-order race: record hook + 10x fast RAM/Redis probe
+    this.recordPendingEarlyEvent(eventKey, {
+      ...earlyEvent,
       expiresAt: Date.now() + EARLY_REVOKE_TTL_MS,
     });
 
@@ -718,7 +788,7 @@ export class BaileysAdapter implements MessagingAdapter {
           ? await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId)
           : this.automation.getCachedMessage(this.namespace, chatId, targetId);
       if (found) {
-        this.pendingEarlyRevokes.delete(targetId);
+        this.pendingEarlyEvents.delete(eventKey);
         return found;
       }
     }
@@ -756,7 +826,9 @@ export class BaileysAdapter implements MessagingAdapter {
   ): Promise<void> {
     if (!this.automation) return;
 
-    const cached = await this.resolveCachedForRevoke(chatId, targetId, {
+    const cached = await this.resolveCachedMessageWithRetry(chatId, targetId, {
+      kind: 'revoke',
+      chatId,
       actorJid,
       isAdminRevoke,
       actorAltJid,
@@ -1092,19 +1164,14 @@ export class BaileysAdapter implements MessagingAdapter {
       return;
     }
 
-    // 2. Detect Message Edit (protocolMessage.type === 14 or editedMessage)
-    const editedPayload =
-      protoMsg?.type === 14
-        ? protoMsg.editedMessage
-        : (rawMsgContent.editedMessage?.message ?? unwrapped?.editedMessage?.message);
-    const editedTargetId =
-      protoMsg?.type === 14
-        ? protoMsg.key?.id
-        : (rawMsgContent.editedMessage?.message?.protocolMessage?.key?.id ?? msg.key.id);
+    // 2. Detect Message Edit (protocolMessage.type === 14 or editedMessage, including inside ephemeral/deviceSent)
+    const editEnv = extractEditEnvelope(rawMsgContent);
+    const editedPayload = editEnv.payload;
+    const editedTargetId = editEnv.targetId ?? msg.key.id;
     const isGroup = remoteJid.endsWith('@g.us');
     if (editedPayload && editedTargetId && this.automation) {
       await this.handleEdit(sock, remoteJid, editedTargetId, editedPayload);
-      if (protoMsg || rawMsgContent.editedMessage) return;
+      if (editEnv.isStandalone) return;
     }
 
     const shouldCacheRecentAppend = upsertType === 'append' && this.isRecentForSelfCache(msg);
@@ -1173,7 +1240,7 @@ export class BaileysAdapter implements MessagingAdapter {
         : null;
     if (this.automation && baseCachedMsg) {
       this.automation.cacheMessage(this.namespace, baseCachedMsg);
-      this.flushPendingEarlyRevoke(sock, baseCachedMsg.id);
+      this.flushPendingEarlyEvents(sock, baseCachedMsg.id);
     }
 
     const rootState = this.automation ? await this.automation.getState(this.namespace) : null;
