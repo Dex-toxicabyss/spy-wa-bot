@@ -55,6 +55,20 @@ export interface BaileysAdapterOptions {
 }
 
 const MAX_CACHE_MEDIA_BYTES = 2 * 1024 * 1024;
+const DEFAULT_BOUNDED_ID_LIMIT = 5_000;
+const EARLY_REVOKE_TTL_MS = 15_000;
+const MAX_EARLY_REVOKES = 5_000;
+const REVOKE_MISS_RETRY_ATTEMPTS = 10;
+const GROUP_SUBJECT_CACHE_TTL_MS = 60_000;
+const MAX_RECOVERY_CHAIN_DEPTH = 10;
+
+interface PendingEarlyRevoke {
+  chatId: string;
+  actorJid: string;
+  isAdminRevoke: boolean;
+  actorAltJid?: string;
+  expiresAt: number;
+}
 
 export function extractTextFromWAMessage(msg?: proto.IMessage | null): string {
   const m = unwrapWaMessageContent(msg);
@@ -111,6 +125,8 @@ export class BaileysAdapter implements MessagingAdapter {
   private readonly sentMessageIds = new Set<string>();
   private readonly processedViewOnceIds = new Set<string>();
   private readonly failedViewOnceIds = new Set<string>();
+  private readonly pendingEarlyRevokes = new Map<string, PendingEarlyRevoke>();
+  private readonly groupSubjectCache = new Map<string, { subject: string; expiresAt: number }>();
   private readonly mediaBufferCache = new Map<string, { buffer: Buffer; mimeType: string }>();
 
   private sock: WASocket | null = null;
@@ -166,12 +182,7 @@ export class BaileysAdapter implements MessagingAdapter {
   }
 
   private trackSentId(id?: string | null): void {
-    if (!id) return;
-    this.sentMessageIds.add(id);
-    if (this.sentMessageIds.size > 500) {
-      const first = this.sentMessageIds.values().next().value;
-      if (first) this.sentMessageIds.delete(first);
-    }
+    this.recordBoundedId(this.sentMessageIds, id);
   }
 
   private cleanupSocket(sock: WASocket | null): void {
@@ -501,12 +512,36 @@ export class BaileysAdapter implements MessagingAdapter {
     return this.extractPhone(preferred);
   }
 
+  private trackRecoverySentMessage(
+    sock: WASocket,
+    destJid: string,
+    sentId: string | null | undefined,
+    cached: CachedWaMessage,
+    nextRecoveryDepth?: number,
+  ): void {
+    this.trackSentId(sentId);
+    if (!sentId || !this.automation || nextRecoveryDepth == null) return;
+    this.automation.cacheMessage(this.namespace, {
+      ...cached,
+      id: sentId,
+      chatId: destJid,
+      isGroup: destJid.endsWith('@g.us'),
+      fromMe: true,
+      isBotRecovery: true,
+      recoveryDepth: nextRecoveryDepth,
+      timestamp: Date.now(),
+      rawMessage: undefined,
+    });
+    this.flushPendingEarlyRevoke(sock, sentId);
+  }
+
   private async sendRevokePayload(
     sock: WASocket,
     destJid: string,
     header: string,
     mentions: string[],
     cached: CachedWaMessage,
+    nextRecoveryDepth?: number,
   ): Promise<void> {
     if (cached.mediaBufferB64 && cached.mediaType) {
       const buf = Buffer.from(cached.mediaBufferB64, 'base64');
@@ -516,7 +551,7 @@ export class BaileysAdapter implements MessagingAdapter {
           caption: header,
           mentions,
         });
-        this.trackSentId(sent?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, sent?.key.id, cached, nextRecoveryDepth);
         return;
       }
       if (cached.mediaType === 'video') {
@@ -525,24 +560,24 @@ export class BaileysAdapter implements MessagingAdapter {
           caption: header,
           mentions,
         });
-        this.trackSentId(sent?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, sent?.key.id, cached, nextRecoveryDepth);
         return;
       }
       if (cached.mediaType === 'sticker') {
         const s1 = await sock.sendMessage(destJid, { text: header, mentions });
-        this.trackSentId(s1?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, s1?.key.id, cached, nextRecoveryDepth);
         const s2 = await sock.sendMessage(destJid, { sticker: buf });
-        this.trackSentId(s2?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, s2?.key.id, cached, nextRecoveryDepth);
         return;
       }
       if (cached.mediaType === 'audio') {
         const s1 = await sock.sendMessage(destJid, { text: header, mentions });
-        this.trackSentId(s1?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, s1?.key.id, cached, nextRecoveryDepth);
         const s2 = await sock.sendMessage(destJid, {
           audio: buf,
           mimetype: cached.mimeType ?? 'audio/mp4',
         });
-        this.trackSentId(s2?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, s2?.key.id, cached, nextRecoveryDepth);
         return;
       }
       const sDoc = await sock.sendMessage(destJid, {
@@ -552,7 +587,7 @@ export class BaileysAdapter implements MessagingAdapter {
         caption: header,
         mentions,
       });
-      this.trackSentId(sDoc?.key.id);
+      this.trackRecoverySentMessage(sock, destJid, sDoc?.key.id, cached, nextRecoveryDepth);
       return;
     }
 
@@ -562,11 +597,11 @@ export class BaileysAdapter implements MessagingAdapter {
     ) => {
       try {
         const sent = await sock.sendMessage(destJid, content);
-        this.trackSentId(sent?.key.id);
+        this.trackRecoverySentMessage(sock, destJid, sent?.key.id, cached, nextRecoveryDepth);
       } catch (err) {
         if (retryWithoutMentions) {
           const sent = await sock.sendMessage(destJid, retryWithoutMentions);
-          this.trackSentId(sent?.key.id);
+          this.trackRecoverySentMessage(sock, destJid, sent?.key.id, cached, nextRecoveryDepth);
           return;
         }
         throw err;
@@ -625,6 +660,92 @@ export class BaileysAdapter implements MessagingAdapter {
     }
   }
 
+  private recordPendingEarlyRevoke(targetId: string, entry: PendingEarlyRevoke): void {
+    const now = Date.now();
+    for (const [k, v] of this.pendingEarlyRevokes) {
+      if (v.expiresAt <= now) this.pendingEarlyRevokes.delete(k);
+    }
+    this.pendingEarlyRevokes.set(targetId, entry);
+    if (this.pendingEarlyRevokes.size > MAX_EARLY_REVOKES) {
+      const oldest = this.pendingEarlyRevokes.keys().next().value;
+      if (oldest) this.pendingEarlyRevokes.delete(oldest);
+    }
+  }
+
+  private flushPendingEarlyRevoke(sock: WASocket, messageId?: string | null): void {
+    if (!messageId) return;
+    const pending = this.pendingEarlyRevokes.get(messageId);
+    if (!pending) return;
+    this.pendingEarlyRevokes.delete(messageId);
+    if (pending.expiresAt <= Date.now()) return;
+
+    void this.handleRevoke(
+      sock,
+      pending.chatId,
+      messageId,
+      pending.actorJid,
+      pending.isAdminRevoke,
+      pending.actorAltJid,
+    ).catch(() => {});
+  }
+
+  private async resolveCachedForRevoke(
+    chatId: string,
+    targetId: string,
+    pending: Omit<PendingEarlyRevoke, 'chatId' | 'expiresAt'>,
+  ): Promise<CachedWaMessage | null> {
+    if (!this.automation) return null;
+    const immediate = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
+    if (immediate) {
+      this.pendingEarlyRevokes.delete(targetId);
+      return immediate;
+    }
+
+    // Admin/user deleted immediately or out-of-order: record early-revoke hook + 10x fast RAM/Redis probe
+    this.recordPendingEarlyRevoke(targetId, {
+      chatId,
+      actorJid: pending.actorJid,
+      isAdminRevoke: pending.isAdminRevoke,
+      actorAltJid: pending.actorAltJid,
+      expiresAt: Date.now() + EARLY_REVOKE_TTL_MS,
+    });
+
+    const delayMs = process.env.NODE_ENV === 'test' ? 5 : 40;
+    for (let attempt = 1; attempt <= REVOKE_MISS_RETRY_ATTEMPTS; attempt++) {
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      const found =
+        attempt === REVOKE_MISS_RETRY_ATTEMPTS
+          ? await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId)
+          : this.automation.getCachedMessage(this.namespace, chatId, targetId);
+      if (found) {
+        this.pendingEarlyRevokes.delete(targetId);
+        return found;
+      }
+    }
+    return null;
+  }
+
+  private async getGroupSubject(sock: WASocket, groupId: string): Promise<string | null> {
+    const now = Date.now();
+    const cached = this.groupSubjectCache.get(groupId);
+    if (cached && cached.expiresAt > now) {
+      return cached.subject;
+    }
+    const meta = await sock.groupMetadata(groupId).catch(() => null);
+    if (meta?.subject) {
+      this.groupSubjectCache.set(groupId, {
+        subject: meta.subject,
+        expiresAt: now + GROUP_SUBJECT_CACHE_TTL_MS,
+      });
+      if (this.groupSubjectCache.size > 500) {
+        const oldest = this.groupSubjectCache.keys().next().value;
+        if (oldest) this.groupSubjectCache.delete(oldest);
+      }
+      return meta.subject;
+    }
+    return null;
+  }
+
   private async handleRevoke(
     sock: WASocket,
     chatId: string,
@@ -635,7 +756,11 @@ export class BaileysAdapter implements MessagingAdapter {
   ): Promise<void> {
     if (!this.automation) return;
 
-    const cached = await this.automation.getCachedMessageAsync(this.namespace, chatId, targetId);
+    const cached = await this.resolveCachedForRevoke(chatId, targetId, {
+      actorJid,
+      isAdminRevoke,
+      actorAltJid,
+    });
     if (!cached) {
       if (process.env.NODE_ENV !== 'test') {
         console.info(
@@ -648,41 +773,64 @@ export class BaileysAdapter implements MessagingAdapter {
 
     const rootState = await this.automation.getState(this.namespace);
     const grp = cached.isGroup ? await this.automation.getGroupState(this.namespace, chatId) : null;
+    const currentDepth = cached.recoveryDepth ?? 0;
+    if (cached.isBotRecovery && currentDepth >= MAX_RECOVERY_CHAIN_DEPTH) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.info(
+          `[SPY:AntiDelete] Recovery chain max depth (${MAX_RECOVERY_CHAIN_DEPTH}) reached: chat=${chatId} targetId=${targetId}`,
+        );
+      }
+      return;
+    }
+
     const actorKnown = actorJid !== chatId && actorJid.includes('@');
+    const botSelfJid = this.getSelfRecoveryJid(sock) ?? undefined;
+    const sockLid = (sock.user as { lid?: string } | undefined)?.lid ?? undefined;
+    const deletedByBotSelf =
+      actorKnown && this.isSameIdentity(actorJid, actorAltJid, botSelfJid, sockLid);
     const deletedByDifferentActor =
       actorKnown &&
       !this.isSameIdentity(actorJid, actorAltJid, cached.senderJid, cached.senderAltJid);
-    const deletedByOtherAdmin = cached.isGroup && (deletedByDifferentActor || isAdminRevoke);
+    const deletedByOtherAdmin =
+      cached.isGroup &&
+      (cached.isBotRecovery
+        ? isAdminRevoke || (actorKnown && !deletedByBotSelf)
+        : deletedByDifferentActor || isAdminRevoke);
     const actorPhone = actorKnown ? this.pickDisplayPhone(actorJid, actorAltJid) : '';
 
-    // 1. Standard group/PC anti-delete (fires for others' messages, OR our own message if deleted by another admin in group!)
-    const shouldReplayInChat =
-      (!cached.fromMe && (cached.isGroup ? Boolean(grp?.antidelete) : rootState.antideletepc)) ||
-      (cached.fromMe && cached.isGroup && deletedByOtherAdmin && Boolean(grp?.antidelete));
+    // 1. Standard group/PC anti-delete (fires for others' messages, bot recoveries deleted by an admin up to 10x, OR own msg deleted by another admin)
+    const shouldReplayInChat = cached.isBotRecovery
+      ? Boolean(cached.isGroup && deletedByOtherAdmin && grp?.antidelete)
+      : (!cached.fromMe && (cached.isGroup ? Boolean(grp?.antidelete) : rootState.antideletepc)) ||
+        (cached.fromMe && cached.isGroup && deletedByOtherAdmin && Boolean(grp?.antidelete));
 
     if (process.env.NODE_ENV !== 'test') {
       console.info(
-        `[SPY:AntiDelete] Revoke hit (${this.namespace}): chat=${chatId} targetId=${targetId} cachedFromMe=${cached.fromMe} grpAntiDelete=${Boolean(grp?.antidelete)} selfBackup=${rootState.antideleteself} deletedByOtherAdmin=${deletedByOtherAdmin} replayInChat=${shouldReplayInChat}`,
+        `[SPY:AntiDelete] Revoke hit (${this.namespace}): chat=${chatId} targetId=${targetId} cachedFromMe=${cached.fromMe} isBotRecovery=${Boolean(cached.isBotRecovery)} depth=${currentDepth} grpAntiDelete=${Boolean(grp?.antidelete)} selfBackup=${rootState.antideleteself} deletedByOtherAdmin=${deletedByOtherAdmin} replayInChat=${shouldReplayInChat}`,
       );
     }
 
     const revokeTasks: Array<Promise<void>> = [];
 
     if (shouldReplayInChat) {
-      const mentions =
-        deletedByDifferentActor && actorKnown
-          ? Array.from(new Set([cached.senderJid, actorJid]))
-          : [cached.senderJid];
+      const nextDepth = currentDepth + 1;
+      const includeActorMention =
+        actorKnown && (deletedByDifferentActor || (cached.isBotRecovery && !deletedByBotSelf));
+      const mentions = includeActorMention
+        ? Array.from(new Set([cached.senderJid, actorJid]))
+        : [cached.senderJid];
 
       const deletedByLine =
-        deletedByDifferentActor && actorPhone
+        includeActorMention && actorPhone
           ? `• Dihapus oleh Admin: @${actorPhone}`
-          : isAdminRevoke
+          : deletedByOtherAdmin || isAdminRevoke
             ? '• Dihapus oleh: Admin Grup'
             : '';
 
+      const chainBadge =
+        nextDepth > 1 ? ` (#${nextDepth}/${MAX_RECOVERY_CHAIN_DEPTH})` : '';
       const header = [
-        `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}*`,
+        `🗑️ *ANTI-DELETE ${cached.isGroup ? 'GRUP' : 'CHAT PRIBADI'}${chainBadge}*`,
         `• Pengirim: @${cached.senderPhone} (${cached.senderName})`,
         deletedByLine,
         cached.text ? `• Isi Pesan:\n${cached.text}` : '',
@@ -690,19 +838,28 @@ export class BaileysAdapter implements MessagingAdapter {
         .filter(Boolean)
         .join('\n');
 
-      revokeTasks.push(this.sendRevokePayload(sock, chatId, header, mentions, cached));
+      revokeTasks.push(
+        this.sendRevokePayload(
+          sock,
+          chatId,
+          header,
+          mentions,
+          cached,
+          cached.isGroup ? nextDepth : undefined,
+        ),
+      );
     }
 
-    // 2. Private self-delete backup to owner/self DM when antideleteself is active
-    if (cached.fromMe && rootState.antideleteself) {
+    // 2. Private self-delete backup to owner/self DM when antideleteself is active (skip duplicate backup for bot recovery msgs)
+    if (cached.fromMe && !cached.isBotRecovery && rootState.antideleteself) {
       const selfTargetJid = this.getSelfRecoveryJid(sock);
       if (selfTargetJid) {
         revokeTasks.push(
           (async () => {
             let locationLabel = `Chat Pribadi (+${this.extractPhone(chatId)})`;
             if (cached.isGroup) {
-              const meta = await sock.groupMetadata(chatId).catch(() => null);
-              locationLabel = meta?.subject ? `Grup *${meta.subject}*` : `Grup (${chatId})`;
+              const subject = await this.getGroupSubject(sock, chatId);
+              locationLabel = subject ? `Grup *${subject}*` : `Grup (${chatId})`;
             }
 
             const deletedByLine =
@@ -847,10 +1004,9 @@ export class BaileysAdapter implements MessagingAdapter {
     if (!remoteJid) return;
     if (msg.key.id && this.sentMessageIds.has(msg.key.id)) return;
 
-    const rootState = this.automation ? await this.automation.getState(this.namespace) : null;
-
     if (remoteJid === 'status@broadcast') {
-      if (rootState?.readsw && !msg.key.fromMe) {
+      const statusRootState = this.automation ? await this.automation.getState(this.namespace) : null;
+      if (statusRootState?.readsw && !msg.key.fromMe) {
         await sock.readMessages([msg.key]).catch(() => {});
       }
       return;
@@ -969,15 +1125,10 @@ export class BaileysAdapter implements MessagingAdapter {
     const senderName = msg.pushName || senderPhone;
     const isOwner = this.isBotOwner(senderPhone);
 
-    // 3. Auto-Read incoming messages (non-blocking so caching/anti-delete/anti-edit never stalls)
-    if (upsertType === 'notify' && rootState?.autoread && !msg.key.fromMe) {
-      void sock.readMessages([msg.key]).catch(() => {});
-    }
-
+    // 3. Extract metadata & cache text/metadata SYNCHRONOUSLY before any await or network download
     const textBody = extractTextFromWAMessage(rawMsgContent);
     const ctxInfo = getContextInfo(unwrapped);
 
-    // 4. Identify media metadata & cache text/metadata IMMEDIATELY before any network download
     let mediaBase64: string | undefined;
     let cachedMediaType: CachedWaMessage['mediaType'];
     let cachedMime: string | undefined;
@@ -1022,6 +1173,14 @@ export class BaileysAdapter implements MessagingAdapter {
         : null;
     if (this.automation && baseCachedMsg) {
       this.automation.cacheMessage(this.namespace, baseCachedMsg);
+      this.flushPendingEarlyRevoke(sock, baseCachedMsg.id);
+    }
+
+    const rootState = this.automation ? await this.automation.getState(this.namespace) : null;
+
+    // 4. Auto-Read incoming messages (non-blocking so caching/anti-delete/anti-edit never stalls)
+    if (upsertType === 'notify' && rootState?.autoread && !msg.key.fromMe) {
+      void sock.readMessages([msg.key]).catch(() => {});
     }
 
     let mediaBuffer: Buffer | undefined;
@@ -1479,7 +1638,11 @@ export class BaileysAdapter implements MessagingAdapter {
     };
   }
 
-  private recordBoundedId(set: Set<string>, id?: string | null, max = 500): boolean {
+  private recordBoundedId(
+    set: Set<string>,
+    id?: string | null,
+    max = DEFAULT_BOUNDED_ID_LIMIT,
+  ): boolean {
     if (!id) return true;
     if (set.has(id)) return false;
     set.add(id);

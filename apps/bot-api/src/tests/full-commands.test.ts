@@ -1701,4 +1701,120 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       ),
     ).toBe(true);
   });
+
+  it('re-recovers bot anti-delete replies deleted rapidly by group admin up to 10x and catches out-of-order early revokes', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+
+    const { socket, sendMessage } = createMockSocket();
+    let seq = 0;
+    sendMessage.mockImplementation(async () => ({ key: { id: `bot_sent_${++seq}` } }));
+
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const owner = '6281234567890';
+    const gid = '120363000111@g.us';
+    const memberJid = '6285711223344@s.whatsapp.net';
+    const adminJid = '6289988776655@s.whatsapp.net';
+
+    await dispatcher.dispatchMessage({
+      senderPhone: owner,
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antidelete on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRevoke: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        actorJid: string,
+        isAdminRevoke?: boolean,
+        actorAltJid?: string,
+      ) => Promise<void>;
+    };
+
+    // 1. Admin deletes original msg AND deletes bot's recovery message repeatedly up to 10x
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'chain_orig_0', fromMe: false, participant: memberJid },
+        pushName: 'Raffa',
+        message: { conversation: 'Bukti penting tidak boleh hilang' },
+      },
+      'notify',
+    );
+
+    await internal.handleRevoke(socket, gid, 'chain_orig_0', adminJid, true);
+
+    const lastSentId = async () => {
+      const results = sendMessage.mock.results;
+      for (let i = results.length - 1; i >= 0; i--) {
+        const val = (await results[i]?.value) as { key?: { id?: string } } | undefined;
+        if (val?.key?.id) return val.key.id;
+      }
+      return '';
+    };
+
+    const recoveryIds: string[] = [await lastSentId()];
+    expect(recoveryIds[0]).toBeTruthy();
+
+    // Admin keeps deleting bot's recovery message 9 more times (#2/10 through #10/10)
+    for (let step = 2; step <= 10; step++) {
+      const prevRecId = recoveryIds[recoveryIds.length - 1]!;
+      await internal.handleRevoke(socket, gid, prevRecId, adminJid, true);
+      recoveryIds.push(await lastSentId());
+    }
+
+    const tenthTextCall = sendMessage.mock.calls.find(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('ANTI-DELETE GRUP (#10/10)') &&
+        c[1].text.includes('Bukti penting tidak boleh hilang'),
+    );
+    expect(tenthTextCall).toBeTruthy();
+    expect(tenthTextCall?.[1]?.text.match(/ANTI-DELETE GRUP/g)?.length).toBe(1);
+
+    // 11th delete of #10/10 stops cleanly without infinite spam
+    const callsBefore11 = sendMessage.mock.calls.length;
+    await internal.handleRevoke(socket, gid, recoveryIds[recoveryIds.length - 1]!, adminJid, true);
+    expect(sendMessage.mock.calls.length).toBe(callsBefore11);
+
+    // 2. Out-of-order early admin revoke (revoke arrives before message finishes upserting) still recovers immediately
+    await internal.handleRevoke(socket, gid, 'early_race_msg_1', adminJid, true);
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'early_race_msg_1', fromMe: false, participant: memberJid },
+        pushName: 'Raffa',
+        message: { conversation: 'Pesan super cepat' },
+      },
+      'notify',
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('Pesan super cepat'),
+      ),
+    ).toBe(true);
+  });
 });

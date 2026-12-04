@@ -18,6 +18,8 @@ export interface CachedWaMessage {
   fileName?: string;
   timestamp: number;
   rawMessage?: WAMessage;
+  isBotRecovery?: boolean;
+  recoveryDepth?: number;
 }
 
 export interface GroupTransactionItem {
@@ -313,11 +315,11 @@ export class BaileysAutomationService {
     const byIdKey = `${namespace}:${msg.id}`;
     this.messageCache.set(key, msg);
     this.messageByIdCache.set(byIdKey, msg);
-    if (this.messageCache.size > 2000) {
+    if (this.messageCache.size > 20_000) {
       const oldest = this.messageCache.keys().next().value;
       if (oldest) this.messageCache.delete(oldest);
     }
-    if (this.messageByIdCache.size > 2000) {
+    if (this.messageByIdCache.size > 20_000) {
       const oldest = this.messageByIdCache.keys().next().value;
       if (oldest) this.messageByIdCache.delete(oldest);
     }
@@ -341,6 +343,8 @@ export class BaileysAutomationService {
         mimeType: msg.mimeType,
         fileName: msg.fileName,
         timestamp: msg.timestamp,
+        ...(msg.isBotRecovery ? { isBotRecovery: true } : {}),
+        ...(msg.recoveryDepth !== undefined ? { recoveryDepth: msg.recoveryDepth } : {}),
       };
       const serialized = JSON.stringify(compact);
       void this.redis
@@ -387,7 +391,7 @@ export class BaileysAutomationService {
     const key = `${namespace}:${messageId}`;
     if (this.processedRevokes.has(key)) return false;
     this.processedRevokes.add(key);
-    if (this.processedRevokes.size > 1000) {
+    if (this.processedRevokes.size > 10_000) {
       const oldest = this.processedRevokes.values().next().value;
       if (oldest) this.processedRevokes.delete(oldest);
     }
