@@ -4,6 +4,11 @@ import { z } from 'zod';
 dotenv.config({ path: '../../.env' });
 dotenv.config();
 
+function normalizeIndonesianPhone(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  return digits.startsWith('0') ? `62${digits.slice(1)}` : digits;
+}
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -31,9 +36,13 @@ const EnvSchema = z.object({
     .transform((val) =>
       val
         .split(',')
-        .map((s) => s.trim())
+        .map(normalizeIndonesianPhone)
         .filter(Boolean),
     ),
+  BOT_KING_OWNER_NUMBER: z.string().optional().transform((value) =>
+    value ? normalizeIndonesianPhone(value) : undefined,
+  ),
+  BOT_KING_OWNER_NAME: z.string().default('KING YU RUI ZHEN'),
   ADMIN_API_KEY: z.string().default(''),
   MULTI_BOT_ENABLED: z
     .string()
@@ -48,5 +57,9 @@ const EnvSchema = z.object({
 export type AppEnv = z.infer<typeof EnvSchema>;
 
 export function loadEnv(): AppEnv {
-  return EnvSchema.parse(process.env);
+  const env = EnvSchema.parse(process.env);
+  if (env.BOT_KING_OWNER_NUMBER) {
+    env.BOT_OWNER_NUMBERS = [...new Set([...env.BOT_OWNER_NUMBERS, env.BOT_KING_OWNER_NUMBER])];
+  }
+  return env;
 }

@@ -7,6 +7,7 @@ import {
   spyUsageError,
 } from '../../core/formatter.js';
 import type { CommandExecutionContext } from '../context.js';
+import { unwrapWaMessageContent } from '../../utils/wa-media.js';
 
 export async function handleConfessCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, rawArgs, adapter, senderPhone, store, user, config, isOwner } = ctx;
@@ -142,6 +143,18 @@ export async function handleConfessCommand(ctx: CommandExecutionContext): Promis
     return msg;
   }
 
+  if (name === 'confessmedia' && !ctx.mediaBase64) {
+    const msg = spyUsageError({
+      command: name,
+      prefix,
+      reason: 'Lampiran foto atau voice note belum ada.',
+      usage: `${prefix}${name} <nomor_wa>|<pesan_rahasia> (kirim bersama media)`,
+      examples: [`${prefix}${name} 6281234567890|Foto senja`],
+    });
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
   const targetUser = await store.getUserByPhone(target);
   if (targetUser?.confessBlocked) {
     const msg = spyCard({
@@ -170,7 +183,8 @@ export async function handleConfessCommand(ctx: CommandExecutionContext): Promis
   });
 
   if (name === 'confessmedia' && ctx.mediaBase64) {
-    const clean = ctx.mediaBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+    const clean = ctx.mediaBase64.replace(/^data:[^;]+;base64,/, '');
+    const mediaBuffer = Buffer.from(clean, 'base64');
     const captionCard = spyCard({
       title: 'CONFESS MEDIA RAHASIA',
       badge: `#${ticket.id.slice(0, 6)}`,
@@ -184,12 +198,24 @@ export async function handleConfessCommand(ctx: CommandExecutionContext): Promis
       ],
       footer: `Balas dengan ${prefix}balas <pesan> atau ketik ${prefix}confess block untuk menolak.`,
     });
-    await adapter.sendImageBuffer(
-      target,
-      Buffer.from(clean, 'base64'),
-      'image/png',
-      captionCard,
-    );
+    const content = unwrapWaMessageContent(ctx.rawMessage?.message);
+    const inlineMime = ctx.mediaBase64.match(/^data:([^;]+);base64,/)?.[1];
+    const audioMime = content?.audioMessage?.mimetype ?? (inlineMime?.startsWith('audio/') ? inlineMime : undefined);
+    if (audioMime) {
+      if (ctx.baileysSocket) {
+        await ctx.baileysSocket.sendMessage(`${target}@s.whatsapp.net`, {
+          audio: mediaBuffer,
+          mimetype: audioMime,
+          ptt: true,
+        });
+        await adapter.sendText(target, captionCard);
+      } else {
+        await adapter.sendDocumentBuffer(target, mediaBuffer, audioMime, 'confess-audio.ogg', captionCard);
+      }
+    } else {
+      const imageMime = content?.imageMessage?.mimetype ?? inlineMime ?? 'image/png';
+      await adapter.sendImageBuffer(target, mediaBuffer, imageMime, captionCard);
+    }
   } else {
     const inboundCard = spyCard({
       title: `PESAN ${name === 'confess' ? 'CONFESS' : 'MENFESS'} RAHASIA`,

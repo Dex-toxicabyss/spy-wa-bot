@@ -314,13 +314,36 @@ export async function handleFunCommand(ctx: CommandExecutionContext): Promise<st
   }
 
   if (name === 'randomtag') {
+    const groupId = ctx.replyJid;
+    const groupState = groupId?.endsWith('@g.us')
+      ? await ctx.automation?.getGroupState(ctx.botId ?? 'main', groupId)
+      : null;
+    const activePhones = Object.entries(groupState?.memberLastActive ?? {})
+      .filter(([, lastSeen]) => Date.now() - lastSeen < 7 * 24 * 60 * 60 * 1000)
+      .map(([phone]) => phone);
+    if (activePhones.length === 0) {
+      const msg = spyCard({
+        title: 'BELUM ADA ANGGOTA AKTIF',
+        sections: [{ lines: ['Belum ada aktivitas anggota yang tercatat di grup ini.'] }],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const selectedPhone = activePhones[Math.floor(Math.random() * activePhones.length)]!;
     const msg = spyCard({
       title: 'TAG ACAK',
       badge: 'TERPILIH',
-      sections: [{ lines: [`• Pilihan jatuh kepada: *@${senderPhone}*`] }],
+      sections: [{ lines: [`• Pilihan jatuh kepada: *@${selectedPhone}*`] }],
       footer: `Jalankan ${prefix}randomtag di grup untuk mengacak anggota grup.`,
     });
-    await adapter.sendText(senderPhone, msg);
+    if (ctx.baileysSocket && groupId) {
+      await ctx.baileysSocket.sendMessage(groupId, {
+        text: msg,
+        mentions: [`${selectedPhone}@s.whatsapp.net`],
+      });
+    } else {
+      await adapter.sendText(senderPhone, msg);
+    }
     return msg;
   }
 

@@ -193,7 +193,9 @@ export async function handleMainCommand(ctx: CommandExecutionContext): Promise<s
 
   if (name === 'owner') {
     const owners =
-      ctx.env.BOT_OWNER_NUMBERS.map((o) => `• ${maskPhone(o)} (\`${o}\`)`) || [];
+      ctx.env.BOT_OWNER_NUMBERS.map((o) =>
+        `• ${o === ctx.env.BOT_KING_OWNER_NUMBER ? `${ctx.env.BOT_KING_OWNER_NAME} — ` : ''}${maskPhone(o)} (\`${o}\`)`,
+      ) || [];
     const reply = spyCard({
       title: `OWNER ${config.botName}`,
       badge: 'RESMI',

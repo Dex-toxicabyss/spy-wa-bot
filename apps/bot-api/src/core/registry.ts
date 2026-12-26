@@ -334,10 +334,10 @@ const MEDIA_COMMANDS = makeCloud('MEDIA', [
   { name: 'robot', description: 'Antrekan modulasi suara Robot vocoder (FFmpeg worker).', usage: '{prefix}robot [label]', limitCost: 1, cooldown: 5 },
   { name: 'slow', description: 'Antrekan efek Slowed + Reverb (FFmpeg worker).', usage: '{prefix}slow [label]', limitCost: 1, cooldown: 5 },
   { name: 'swhd', description: 'Tingkatkan ketajaman gambar/video resolusi 1080p.', aliases: ['hdsw'], usage: '{prefix}swhd <teks>', example: '{prefix}swhd HD Render', limitCost: 1, cooldown: 10 },
-  { name: 'tolive', description: 'Konversi foto atau video menjadi live photo pendek.', aliases: ['fotolive', 'livephoto'], limitCost: 1, cooldown: 10 },
+  { name: 'tolive', description: 'Buat klip video MP4 tiga detik dari foto atau video.', aliases: ['fotolive', 'livephoto'], limitCost: 1, cooldown: 10 },
   { name: 'tomp3', description: 'Ekstrak trek audio MP3 via FFmpeg worker.', aliases: ['toaudio'], usage: '{prefix}tomp3 [url]', limitCost: 1, cooldown: 5 },
   { name: 'topdf', description: 'Generate dokumen PDF resmi dari teks menggunakan pdfkit.', aliases: ['imagetopdf', 'pdf'], usage: '{prefix}topdf <judul>|<isi>', example: '{prefix}topdf Laporan|Build sukses 100%', limitCost: 1, cooldown: 4 },
-  { name: 'tovn', description: 'Konversi audio menjadi format pesan suara OGG/Opus.', aliases: ['toptt'], limitCost: 1, cooldown: 5 },
+  { name: 'tovn', description: 'Konversi audio menjadi OGG/Opus dan kirim sebagai voice note via Baileys.', aliases: ['toptt'], limitCost: 1, cooldown: 5 },
   { name: 'tupai', description: 'Antrekan filter suara tinggi Chipmunk/Tupai (FFmpeg worker).', aliases: ['chipmunk'], usage: '{prefix}tupai [label]', limitCost: 1, cooldown: 5 },
 ]);
 
@@ -401,7 +401,7 @@ const MAKER_COMMANDS = makeCloud('MAKER', [
   { name: 'logo', description: 'Buat kartu logo merek emerald modern PNG.', usage: '{prefix}logo <brand>', example: '{prefix}logo SPY Studio', limitCost: 1, cooldown: 4 },
   { name: 'avatar', description: 'Buat avatar monogram inisial beresolusi tinggi.', usage: '{prefix}avatar <nama>', example: '{prefix}avatar Raffa', limitCost: 1, cooldown: 3 },
   { name: 'quoteimg', description: 'Buat gambar poster kutipan tipografi PNG.', usage: '{prefix}quoteimg <kutipan>', example: '{prefix}quoteimg Build fast, stay strict.', limitCost: 1, cooldown: 4 },
-  { name: 'ephoto', description: 'Generator efek teks ephoto 360 modern PNG (PRO).', minPlan: 'PRO', accessLevel: 'premium', usage: '{prefix}ephoto <teks>', example: '{prefix}ephoto CYBERPUNK', limitCost: 1, cooldown: 5 },
+  { name: 'ephoto', description: 'Buat poster teks gradien futuristik PNG (PRO).', minPlan: 'PRO', accessLevel: 'premium', usage: '{prefix}ephoto <teks>', example: '{prefix}ephoto CYBERPUNK', limitCost: 1, cooldown: 5 },
   { name: 'textpro', description: 'Generator efek tipografi neon textpro PNG (PRO).', minPlan: 'PRO', accessLevel: 'premium', usage: '{prefix}textpro <teks>', example: '{prefix}textpro NEON GLOW', limitCost: 1, cooldown: 5 },
   { name: 'fakech', description: 'Buat kartu profil Saluran WhatsApp palsu gaya iOS PNG (PRO).', aliases: ['fakechios'], minPlan: 'PRO', accessLevel: 'premium', limitCost: 1, cooldown: 5 },
   { name: 'fakeml', description: 'Buat kartu lobby profil Mobile Legends palsu PNG (PRO).', minPlan: 'PRO', accessLevel: 'premium', limitCost: 1, cooldown: 5 },

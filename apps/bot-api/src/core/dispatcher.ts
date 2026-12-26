@@ -107,6 +107,23 @@ function wrapReplyTargetAdapter(
   };
 }
 
+function isGroupAdminParticipant(
+  participant: { id: string; admin?: string | null; phoneNumber?: string | null; lid?: string | null },
+  senderPhone: string,
+  senderJids: Array<string | null | undefined>,
+): boolean {
+  if (!participant.admin) return false;
+  const normalize = (jid: string) => jid.trim().replace(/:\d+(?=@)/, '');
+  const ids = [participant.id, participant.phoneNumber, participant.lid]
+    .filter((jid): jid is string => Boolean(jid))
+    .map(normalize);
+  if (senderJids.some((jid) => jid && ids.includes(normalize(jid)))) return true;
+  return ids.some((jid) =>
+    (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@c.us')) &&
+    jid.split('@')[0] === senderPhone,
+  );
+}
+
 export class CommandDispatcher {
   private readonly fallbackAutomation = new BaileysAutomationService(null);
 
@@ -609,6 +626,37 @@ export class CommandDispatcher {
       }
     }
 
+    if (cmd.groupOnly && !isGroup && !(cmd.name === 'antiedit' && isOwner)) {
+      const msg = spyCard({
+        title: 'KHUSUS OBROLAN GRUP',
+        sections: [{ lines: [`Jalankan ${config.prefix}${cmd.name} di dalam grup WhatsApp.`] }],
+      });
+      await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+      return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
+    }
+
+    if (cmd.adminOnly && !isOwner) {
+      const metadata = isGroup && input.replyJid && input.baileysSocket
+        ? await input.baileysSocket.groupMetadata(input.replyJid).catch(() => null)
+        : null;
+      const senderJids = [
+        input.rawMessage?.key.participant,
+        input.rawMessage?.key.participantAlt,
+        input.rawMessage?.participant,
+      ];
+      const isAdmin = metadata?.participants.some((participant) =>
+        isGroupAdminParticipant(participant, input.senderPhone, senderJids),
+      ) ?? false;
+      if (!isAdmin) {
+        const msg = spyCard({
+          title: metadata ? 'AKSES ADMIN GRUP DIPERLUKAN' : 'STATUS ADMIN BELUM DAPAT DIVERIFIKASI',
+          sections: [{ lines: [`Perintah ${config.prefix}${cmd.name} hanya dapat dijalankan admin grup.`] }],
+        });
+        await adapter.sendText(input.senderPhone, msg, input.waMessageId);
+        return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
+      }
+    }
+
     if (!isOwner && cmd.cooldownSeconds > 0) {
       const cd = await activeStore.checkCooldown(input.senderPhone, cmd.name, cmd.cooldownSeconds);
       if (!cd.allowed) {
@@ -649,12 +697,6 @@ export class CommandDispatcher {
       });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('INSUFFICIENT_FUNDS', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
-    }
-
-    if (!isOwner && cmd.limitCost > 0 && !user.premium) {
-      await activeStore.updateUser(user.phone, {
-        limitRemaining: Math.max(0, user.limitRemaining - cmd.limitCost),
-      });
     }
 
     const ctx: CommandExecutionContext = {
@@ -743,6 +785,19 @@ export class CommandDispatcher {
           case 'GROUP':
             preview = await handleBaileysGroupOrOwnerCommand(ctx);
             break;
+        }
+      }
+
+      // Usage cards are validation failures, not completed command executions.
+      if (
+        !isOwner && !user.premium && cmd.limitCost > 0 &&
+        !preview.includes('FORMAT KURANG TEPAT')
+      ) {
+        const currentUser = await activeStore.getUserByPhone(user.phone);
+        if (currentUser) {
+          await activeStore.updateUser(user.phone, {
+            limitRemaining: Math.max(0, currentUser.limitRemaining - cmd.limitCost),
+          });
         }
       }
 

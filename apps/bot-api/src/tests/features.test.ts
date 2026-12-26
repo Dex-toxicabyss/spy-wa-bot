@@ -8,6 +8,7 @@ import { AnonymousChatService } from '../services/anonymous-chat.js';
 import { GameEngine, isFuzzyMatch, maskHint } from '../services/game-engine.js';
 import {
   renderBarcodePng,
+  renderMakerImagePng,
   renderPdfBuffer,
   renderQrCodePng,
   renderTextStickerWebp,
@@ -19,6 +20,16 @@ import { calculateWeton } from '../utils/weton.js';
 import { createDispatchQueue } from '../workers/media-worker.js';
 
 describe('Fase 2–4 Core Utilities & Engines', () => {
+  it('renders dedicated gradient and neon maker styles', async () => {
+    const gradient = await renderMakerImagePng('ephoto', 'SPY', 'Tester');
+    const neon = await renderMakerImagePng('textpro', 'SPY', 'Tester');
+    const generic = await renderMakerImagePng('banner', 'SPY', 'Tester');
+    expect((await sharp(gradient).metadata()).format).toBe('png');
+    expect((await sharp(neon).metadata()).format).toBe('png');
+    expect(gradient.equals(neon)).toBe(false);
+    expect(gradient.equals(generic)).toBe(false);
+    expect(neon.equals(generic)).toBe(false);
+  });
   it('calculates accurate Javanese Weton & Neptu from YYYY-MM-DD', () => {
     const proklamasi = calculateWeton('1945-08-17');
     expect(proklamasi.weton).toBe('Jumat Legi');

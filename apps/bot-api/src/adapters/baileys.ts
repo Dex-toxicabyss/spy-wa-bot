@@ -2067,7 +2067,9 @@ export class BaileysAdapter implements MessagingAdapter {
       mediaBuffer = this.mediaDownloader
         ? await this.mediaDownloader(msg, sock).catch(() => undefined)
         : await downloadWaMediaBuffer(msg, { sock, logger: this.logger });
-      if (mediaBuffer && (unwrapped.imageMessage || unwrapped.stickerMessage)) {
+      if (mediaBuffer && mediaBuffer.byteLength <= 16 * 1024 * 1024 &&
+          (unwrapped.imageMessage || unwrapped.stickerMessage || unwrapped.audioMessage ||
+            unwrapped.videoMessage || unwrapped.ptvMessage)) {
         mediaBase64 = mediaBuffer.toString('base64');
       }
       if (

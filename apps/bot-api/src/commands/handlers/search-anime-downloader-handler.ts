@@ -4,7 +4,7 @@ import {
   spyCard,
   spyUsageError,
 } from '../../core/formatter.js';
-import { PERIODIC_ELEMENTS, PRAYER_SCHEDULES, SURAH_DATA } from '../../data/knowledge-base.js';
+import { PERIODIC_ELEMENTS, SURAH_DATA } from '../../data/knowledge-base.js';
 import { renderMakerImagePng } from '../../services/media-renderer.js';
 import { safeFetchJson } from '../../utils/http.js';
 import type { CommandExecutionContext } from '../context.js';
@@ -87,22 +87,11 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const fallback = PRAYER_SCHEDULES[city.toLowerCase()] ?? PRAYER_SCHEDULES.jakarta!;
     const msg = spyCard({
-      title: 'JADWAL SHOLAT',
-      badge: `${city.toUpperCase()} (LOKAL)`,
-      sections: [
-        {
-          lines: [
-            `• Subuh: *${fallback.subuh}*`,
-            `• Dzuhur: *${fallback.dzuhur}*`,
-            `• Ashar: *${fallback.ashar}*`,
-            `• Maghrib: *${fallback.maghrib}*`,
-            `• Isya: *${fallback.isya}*`,
-          ],
-        },
-      ],
-      footer: `Ketik ${prefix}jadwalsholat Bandung untuk jadwal kota lain.`,
+      title: 'JADWAL SHOLAT BELUM TERSEDIA',
+      badge: city.toUpperCase(),
+      sections: [{ lines: [`Data jadwal untuk ${city} belum berhasil diambil dari layanan waktu sholat.`] }],
+      footer: `Coba lagi nanti atau periksa nama kota lewat ${prefix}jadwalsholat <kota>.`,
     });
     await adapter.sendText(senderPhone, msg);
     return msg;
@@ -486,6 +475,31 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
   const name = command.name;
   const prefix = ctx.prefix || config.prefix;
   const query = rawArgs.trim() || 'Frieren';
+
+  if (name === 'cosplay' || name === 'seiyuu') {
+    const search = rawArgs.trim() || (name === 'seiyuu' ? 'Kana Hanazawa' : 'Frieren');
+    const endpoint = name === 'seiyuu' ? 'people' : 'characters';
+    const res = await safeFetchJson<{
+      data?: Array<{ name?: string; about?: string; url?: string; favorites?: number }>;
+    }>(`https://api.jikan.moe/v4/${endpoint}?q=${encodeURIComponent(search)}&limit=3`);
+    const items = res.ok ? res.data.data ?? [] : [];
+    const msg = items.length
+      ? spyCard({
+          title: name === 'seiyuu' ? 'INFO SEIYUU' : 'IDE KARAKTER COSPLAY',
+          badge: search.slice(0, 18),
+          sections: [{ lines: items.map((item, i) =>
+            `${i + 1}. *${item.name ?? 'Tanpa nama'}*${item.favorites ? ` (★ ${item.favorites})` : ''}\n   ${(item.about ?? '').slice(0, 110)}${item.url ? `\n   ${item.url}` : ''}`,
+          ) }],
+          footer: `Cari lagi dengan ${prefix}${name} <nama>.`,
+        })
+      : spyCard({
+          title: 'DATA ANIME BELUM TERSEDIA',
+          sections: [{ lines: [`Pencarian ${search} belum menghasilkan data ${endpoint}.`] }],
+          footer: `Coba nama lain dengan ${prefix}${name} <nama>.`,
+        });
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
 
   if (name === 'waifu' || name === 'neko' || name === 'megumin' || name === 'shinobu' || name === 'randomanime') {
     const endpoint = name === 'neko' ? 'neko' : name === 'megumin' ? 'megumin' : 'waifu';

@@ -1,8 +1,18 @@
 import { COMMAND_CATEGORIES, formatSpyMenu } from '@spy/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { loadEnv } from '../config/env.js';
 import { COMMAND_CATALOG, COMMAND_COUNT } from '../core/registry.js';
 
 describe('SPY Full Command Registry & Menu Format', () => {
+  it('normalizes a configured King owner number without putting it in source', () => {
+    vi.stubEnv('BOT_OWNER_NUMBERS', '6281234567890');
+    vi.stubEnv('BOT_KING_OWNER_NUMBER', '081398765432');
+    const env = loadEnv();
+    expect(env.BOT_OWNER_NUMBERS).toContain('6281398765432');
+    expect(env.BOT_OWNER_NUMBERS).toContain('6281234567890');
+    expect(env.BOT_OWNER_NUMBERS.filter((phone) => phone === '6281234567890')).toHaveLength(1);
+    vi.unstubAllEnvs();
+  });
   it('registers all unique commands cleanly across 15 categories', () => {
     expect(COMMAND_COUNT).toBe(470);
     const uniqueNames = new Set(COMMAND_CATALOG.map((c) => c.name));

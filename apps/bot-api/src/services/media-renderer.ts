@@ -383,6 +383,24 @@ export async function renderMakerImagePng(
       <text x="450" y="295" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="78" fill="#34D399">TAHTA</text>
       <text x="450" y="405" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="72" fill="#F472B6">${escapeXml(cleanText.slice(0, 16).toUpperCase())}</text>
     </svg>`;
+  } else if (kind === 'ephoto') {
+    svg = `<svg width="900" height="500" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#091223"/><stop offset="1" stop-color="#142f53"/></linearGradient>
+      <linearGradient id="text"><stop stop-color="#22d3ee"/><stop offset="0.5" stop-color="#f0abfc"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+      <rect width="900" height="500" fill="url(#bg)"/>
+      <circle cx="450" cy="245" r="215" fill="none" stroke="#22d3ee" stroke-width="2" opacity="0.55"/>
+      <circle cx="450" cy="245" r="175" fill="none" stroke="#a855f7" stroke-width="5" opacity="0.5"/>
+      <text x="450" y="267" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="72" fill="url(#text)" stroke="#ffffff" stroke-width="1">${escapeXml(cleanText.slice(0, 18).toUpperCase())}</text>
+      <text x="450" y="432" text-anchor="middle" font-family="monospace" font-size="20" fill="#67e8f9">SPY • GRADIENT TEXT STUDIO</text>
+    </svg>`;
+  } else if (kind === 'textpro') {
+    svg = `<svg width="900" height="500" xmlns="http://www.w3.org/2000/svg">
+      <defs><filter id="glow"><feGaussianBlur stdDeviation="12" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+      <rect width="900" height="500" fill="#080312"/>
+      <path d="M0 395 H900 M0 425 H900 M0 455 H900" stroke="#7c3aed" stroke-width="2" opacity="0.5"/>
+      <text x="450" y="260" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="76" fill="#f0abfc" stroke="#a21caf" stroke-width="2" filter="url(#glow)">${escapeXml(cleanText.slice(0, 16).toUpperCase())}</text>
+      <text x="450" y="95" text-anchor="middle" font-family="monospace" font-size="20" fill="#67e8f9">SPY • NEON TYPOGRAPHY</text>
+    </svg>`;
   } else {
     const bodyText = lines
       .map(

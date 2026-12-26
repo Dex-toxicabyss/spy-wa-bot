@@ -10,6 +10,7 @@ import {
   spyUsageError,
 } from '../../core/formatter.js';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
+import { convertMedia } from '../../services/media-converter.js';
 import {
   renderBarcodePng,
   renderMakerImagePng,
@@ -20,6 +21,7 @@ import {
 } from '../../services/media-renderer.js';
 import { evaluateMathExpression } from '../../services/safe-math.js';
 import { safeFetchJson } from '../../utils/http.js';
+import { unwrapWaMessageContent } from '../../utils/wa-media.js';
 import { caesarCipher, makeReadMore } from '../../utils/text-transforms.js';
 import type { CommandExecutionContext } from '../context.js';
 import { handleMakerSuiteCommand } from '../maker/maker-handler.js';
@@ -219,21 +221,42 @@ export async function handleMediaCommand(ctx: CommandExecutionContext): Promise<
   }
 
   if (name === 'tolive' || name === 'tovn') {
-    const msg = spyCard({
-      title: 'PIPELINE MEDIA SIAP',
-      badge: `${prefix}${name}`,
-      sections: [
-        {
-          lines: [
-            `• Format Keluaran: *${name === 'tovn' ? 'OGG / Opus Voice Note' : 'MP4 Live Clip'}*`,
-            `• Cara Pakai: Kirim/balas media bersama caption \`${prefix}${name}\``,
-          ],
-        },
-      ],
-      footer: `Jalankan bersama lampiran audio/video agar langsung dikonversi.`,
-    });
-    await adapter.sendText(senderPhone, msg);
-    return msg;
+    const inlineMedia = ctx.mediaBase64
+      ? Buffer.from(ctx.mediaBase64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+      : null;
+    const downloaded = !inlineMedia && ctx.mediaId && adapter.downloadMedia
+      ? await adapter.downloadMedia(ctx.mediaId)
+      : null;
+    const source = inlineMedia ?? downloaded?.buffer;
+    const message = unwrapWaMessageContent(ctx.rawMessage?.message);
+    const mime = message?.imageMessage?.mimetype ?? message?.videoMessage?.mimetype ??
+      message?.ptvMessage?.mimetype ?? message?.audioMessage?.mimetype ??
+      downloaded?.mimeType ?? ctx.mediaBase64?.match(/^data:([^;]+);base64,/)?.[1] ?? '';
+    const accepted = name === 'tovn' ? mime.startsWith('audio/') :
+      mime.startsWith('image/') || mime.startsWith('video/');
+    if (!source || !accepted) {
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: name === 'tovn' ? 'Kirim audio bersama command ini.' : 'Kirim foto atau video bersama command ini.',
+        usage: `${prefix}${name} (sebagai caption media)`,
+        examples: [`${prefix}${name}`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const result = await convertMedia(source, name === 'tovn' ? 'voice-note' : 'short-video', mime);
+    const target = ctx.replyJid ?? senderPhone;
+    if (ctx.baileysSocket) {
+      await ctx.baileysSocket.sendMessage(target, name === 'tovn'
+        ? { audio: result, mimetype: 'audio/ogg; codecs=opus', ptt: true }
+        : { video: result, mimetype: 'video/mp4', caption: 'Video pendek siap.' });
+    } else {
+      await adapter.sendDocumentBuffer(senderPhone, result,
+        name === 'tovn' ? 'audio/ogg' : 'video/mp4',
+        name === 'tovn' ? 'voice-note.ogg' : 'short-video.mp4');
+    }
+    return `${name} berhasil dikonversi (${result.length} bytes)`;
   }
 
   const jobId = await queue.enqueueMediaJob({

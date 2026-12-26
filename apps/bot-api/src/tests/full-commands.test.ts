@@ -250,6 +250,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       dispatcher.dispatchMessage({
         senderPhone: maxUser,
         senderName: 'MaxGamer',
+        replyJid: '120363000999@g.us',
         messageText: text,
       });
 
@@ -2482,5 +2483,86 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
         mentions: [afkLid],
       }),
     );
+  });
+
+  it('blocks non-admin group controls and only charges limit after valid command execution', async () => {
+    const { store, sim, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const memberPhone = '6285711223344';
+    const gid = '120363000111@g.us';
+    const member = await store.getOrCreateUser(memberPhone, 'Member');
+    const startingLimit = member.limitRemaining;
+    const { socket, groupParticipantsUpdate } = createMockSocket();
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth', adapterMode: 'baileys', automation,
+      ownerNumbers: () => ['6281234567890'], onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+
+    const denied = await dispatcher.dispatchMessage({
+      senderPhone: memberPhone, senderName: 'Member', replyJid: gid,
+      messageText: '!antiedit on', adapterOverride: adapter, baileysSocket: socket,
+    });
+    expect(denied.status).toBe('DISABLED');
+    expect((await automation.getGroupState('main', gid)).antiedit).toBe(false);
+    expect(groupParticipantsUpdate).not.toHaveBeenCalled();
+
+    const invalid = await dispatcher.dispatchMessage({
+      senderPhone: memberPhone, senderName: 'Member', messageText: '!ytmp3',
+    });
+    expect(invalid.status).toBe('SUCCESS');
+    expect(sim.outbound.at(-1)?.text).toContain('FORMAT KURANG TEPAT');
+    expect((await store.getUserByPhone(memberPhone))?.limitRemaining).toBe(startingLimit);
+    await dispatcher.dispatchMessage({
+      senderPhone: memberPhone, senderName: 'Member', messageText: '!tovn',
+    });
+    expect(sim.outbound.at(-1)?.text).toContain('FORMAT KURANG TEPAT');
+    expect((await store.getUserByPhone(memberPhone))?.limitRemaining).toBe(startingLimit);
+  });
+
+  it('does not create a confessmedia ticket when no attachment is supplied', async () => {
+    const { store, sim, dispatcher } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const senderPhone = '6287770001234';
+    await store.getOrCreateUser(senderPhone, 'Pro');
+    await store.updateUser(senderPhone, { premium: true, vipTier: 'PRO' });
+    await dispatcher.dispatchMessage({
+      senderPhone, senderName: 'Pro',
+      messageText: '!confessmedia 6287770005678|Halo',
+    });
+    expect(sim.outbound.at(-1)?.text).toContain('FORMAT KURANG TEPAT');
+    expect(await store.listConfessTickets()).toHaveLength(0);
+  });
+
+  it('randomtag selects a recorded active group member instead of always the sender', async () => {
+    const { store, sim, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const gid = '120363000345@g.us';
+    const state = await automation.getGroupState('main', gid);
+    state.memberLastActive['6287770005678'] = Date.now();
+    await dispatcher.dispatchMessage({
+      senderPhone: '6287770001234', senderName: 'Member', replyJid: gid,
+      messageText: '!randomtag',
+    });
+    expect(sim.outbound.at(-1)?.text).toContain('@6287770005678');
+  });
+
+  it('returns actual cosplay and seiyuu search results instead of generic catalog cards', async () => {
+    const { store, sim, dispatcher } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, status: 200, json: async () => ({ data: [{ name: 'Frieren', about: 'Mage', url: 'https://myanimelist.net/character/1' }] }),
+    })));
+    try {
+      for (const name of ['cosplay', 'seiyuu']) {
+        await dispatcher.dispatchMessage({
+          senderPhone: '6287770001234', senderName: 'Member', messageText: `!${name} Frieren`,
+        });
+        expect(sim.outbound.at(-1)?.text).toContain('Frieren');
+        expect(sim.outbound.at(-1)?.text).not.toContain('siap ditampilkan');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
