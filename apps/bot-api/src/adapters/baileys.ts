@@ -28,6 +28,7 @@ import type {
 } from '../services/baileys-automation-service.js';
 import { formatWibTime, spyCard } from '../core/formatter.js';
 import { detectVirtexPayload } from '../utils/virtex-detector.js';
+import { containsExternalLink } from '../utils/link-detector.js';
 import {
   downloadWaMediaBuffer,
   hasViewOnceWrapper,
@@ -228,6 +229,7 @@ export class BaileysAdapter implements MessagingAdapter {
   private readonly logger = pino({ level: 'silent' });
   private readonly sentMessageIds = new Set<string>();
   private readonly processedViewOnceIds = new Set<string>();
+  private readonly processedCallOffers = new Set<string>();
   private readonly failedViewOnceIds = new Set<string>();
   private readonly seenHistoryIds = new Set<string>();
   private readonly pendingEarlyEvents = new Map<string, PendingEarlyEvent>();
@@ -664,29 +666,36 @@ export class BaileysAdapter implements MessagingAdapter {
 
     sock.ev.on('call', async (calls) => {
       if (this.connectionGeneration !== generation || !this.automation) return;
-      const rootState = await this.automation.getState(this.namespace);
-      if (!rootState.anticall) return;
-      for (const call of calls) {
-        if (call.status === 'offer') {
-          await sock.rejectCall(call.id, call.from).catch(() => {});
-          await this.sendRawMessage(sock, call.from, {
-            text: spyCard({
-              title: 'PANGGILAN DITOLAK',
-              badge: 'ANTI-CALL',
-              sections: [
-                {
-                  lines: [
-                    'Panggilan suara/video ditolak otomatis oleh sistem.',
-                    `• Waktu: ${formatWibTime()}`,
-                  ],
-                },
-              ],
-              footer: 'Silakan kirim pesan teks saja untuk menghubungi nomor ini.',
-            }),
-          }).catch(() => undefined);
-        }
-      }
+      await this.handleIncomingCalls(sock, calls);
     });
+  }
+
+  private async handleIncomingCalls(
+    sock: WASocket,
+    calls: Array<{ id: string; from: string; status: string }>,
+  ): Promise<void> {
+    if (!this.automation) return;
+    const rootState = await this.automation.getState(this.namespace);
+    if (!rootState.anticall) return;
+    for (const call of calls) {
+      if (call.status !== 'offer' || this.isBotOwner(this.pickDisplayPhone(call.from))) continue;
+      const key = `${call.from}:${call.id}`;
+      if (this.processedCallOffers.has(key)) continue;
+      try {
+        await sock.rejectCall(call.id, call.from);
+      } catch {
+        continue;
+      }
+      this.recordBoundedId(this.processedCallOffers, key);
+      await this.sendRawMessage(sock, call.from, {
+        text: spyCard({
+          title: 'PANGGILAN DITOLAK', badge: 'ANTI-CALL',
+          sections: [{ lines: ['Panggilan suara/video ditolak otomatis oleh sistem.',
+            `• Waktu: ${formatWibTime()}`] }],
+          footer: 'Silakan kirim pesan teks saja untuk menghubungi nomor ini.',
+        }),
+      }).catch(() => undefined);
+    }
   }
 
   private getSelfRecoveryJid(sock: WASocket): string | null {
@@ -2239,6 +2248,9 @@ export class BaileysAdapter implements MessagingAdapter {
       if (grp.totalpesanEnabled) {
         grp.memberMsgCounts[senderPhone] = (grp.memberMsgCounts[senderPhone] ?? 0) + 1;
       }
+      const spamStreak = grp.antispam
+        ? this.automation.recordSpamTick(this.namespace, remoteJid, senderPhone)
+        : 0;
 
       // Moderation guards for non-owner members
       if (!isOwner) {
@@ -2260,7 +2272,7 @@ export class BaileysAdapter implements MessagingAdapter {
             violation = 'Link wa.me dilarang (Anti-WA.me)';
           } else if (
             grp.antilink &&
-            /(chat\.whatsapp\.com\/|https?:\/\/)/i.test(textBody)
+            containsExternalLink(textBody)
           ) {
             violation = 'Mengirim tautan dilarang (Anti-Link)';
           } else if (
@@ -2276,7 +2288,7 @@ export class BaileysAdapter implements MessagingAdapter {
             violation = 'Stiker sedang dilarang di grup ini (Anti-Sticker)';
           } else if (
             grp.antispam &&
-            this.automation.recordSpamTick(this.namespace, remoteJid, senderPhone) >= 6
+            spamStreak > 0 && spamStreak % 10 === 0
           ) {
             violation = 'Spam pesan beruntun (Anti-Spam)';
           } else if (
@@ -2293,7 +2305,8 @@ export class BaileysAdapter implements MessagingAdapter {
             const reachedMax = nextWarns >= grp.maxWarn;
             grp.warnings[senderPhone] = reachedMax ? 0 : nextWarns;
 
-            await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+            const deleted = await sock.sendMessage(remoteJid, { delete: msg.key })
+              .then(() => true).catch(() => false);
             await this.automation.persistState(this.namespace);
             if (reachedMax) {
               const kickResult = await this.tryRemoveGroupParticipant(
@@ -2313,6 +2326,7 @@ export class BaileysAdapter implements MessagingAdapter {
                           lines: [
                             `• Target: @${senderPhone}`,
                             `• Pelanggaran: *${violation}*`,
+                            !deleted ? '• Penghapusan pesan gagal; pastikan bot Admin Grup.' : null,
                             `• Akumulasi: Warn ${nextWarns}/${grp.maxWarn}`,
                             '• Tindakan: Anggota dikeluarkan dari grup.',
                           ],
@@ -2327,6 +2341,7 @@ export class BaileysAdapter implements MessagingAdapter {
                           lines: [
                             `• Target: @${senderPhone}`,
                             `• Pelanggaran: *${violation}*`,
+                          !deleted ? '• Penghapusan pesan gagal; pastikan bot Admin Grup.' : null,
                             `• Status: Mencapai batas Warn ${nextWarns}/${grp.maxWarn}`,
                             `• Tindakan: gagal kick (${kickResult.reason})`,
                           ],

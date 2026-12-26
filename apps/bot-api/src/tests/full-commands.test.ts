@@ -16,6 +16,7 @@ import { GameEngine } from '../services/game-engine.js';
 import { MemoryBotStore } from '../store/memory-store.js';
 import { detectVirtexPayload } from '../utils/virtex-detector.js';
 import { hasViewOnceWrapper, unwrapWaMessageContent } from '../utils/wa-media.js';
+import { containsExternalLink } from '../utils/link-detector.js';
 import { createDispatchQueue } from '../workers/media-worker.js';
 
 function createMockSocket() {
@@ -68,6 +69,67 @@ function buildTestHarness() {
 }
 
 describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
+  it('detects bare and explicit links without treating an email as a link', () => {
+    expect(containsExternalLink('cek example.com ya')).toBe(true);
+    expect(containsExternalLink('www.example.com')).toBe(true);
+    expect(containsExternalLink('https://example.com/a')).toBe(true);
+    expect(containsExternalLink('wa.me/628123456789')).toBe(true);
+    expect(containsExternalLink('email saya user@example.com')).toBe(false);
+    expect(containsExternalLink('halo semua')).toBe(false);
+  });
+  it('deletes a non-admin bare link when antilink is on and exempts group admins', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'], onMessage: async () => {} });
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    const gid = '120363000111@g.us';
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: gid, messageText: '!antilink on', adapterOverride: adapter, baileysSocket: socket });
+    const internal = adapter as unknown as { handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void> };
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: gid, id: 'link_member',
+      fromMe: false, participant: '6285711223344@s.whatsapp.net' }, message: { conversation: 'cek example.com' } }, 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[1]?.delete?.id === 'link_member')).toBe(true);
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: gid, id: 'link_admin',
+      fromMe: false, participant: '6281234567890@s.whatsapp.net' }, message: { conversation: 'cek example.com' } }, 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[1]?.delete?.id === 'link_admin')).toBe(false);
+  });
+  it('rejects only non-owner call offers once when anticall is enabled', async () => {
+    const automation = new BaileysAutomationService(null);
+    const { socket, sendMessage } = createMockSocket();
+    const rejectCall = socket.rejectCall as ReturnType<typeof vi.fn>;
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'], onMessage: async () => {} });
+    const internal = adapter as unknown as { handleIncomingCalls: (sock: WASocket, calls: Array<{ id: string; from: string; status: string }>) => Promise<void> };
+    const state = await automation.getState('main');
+    await internal.handleIncomingCalls(socket, [{ id: 'call-off', from: '6285711223344@s.whatsapp.net', status: 'offer' }]);
+    expect(rejectCall).not.toHaveBeenCalled();
+    state.anticall = true;
+    await internal.handleIncomingCalls(socket, [
+      { id: 'call-owner', from: '6281234567890@s.whatsapp.net', status: 'offer' },
+      { id: 'call-member', from: '6285711223344@s.whatsapp.net', status: 'offer' },
+    ]);
+    await internal.handleIncomingCalls(socket, [{ id: 'call-member', from: '6285711223344@s.whatsapp.net', status: 'offer' }]);
+    expect(rejectCall).toHaveBeenCalledTimes(1);
+    expect(rejectCall).toHaveBeenCalledWith('call-member', '6285711223344@s.whatsapp.net');
+    expect(sendMessage.mock.calls.filter((call) => call[0] === '6285711223344@s.whatsapp.net')).toHaveLength(1);
+  });
+  it('counts anti-spam only after 10 consecutive messages and resets on another sender or a long gap', () => {
+    const automation = new BaileysAutomationService(null);
+    vi.useFakeTimers();
+    try {
+      for (let i = 1; i <= 9; i++) {
+        expect(automation.recordSpamTick('main', 'group@g.us', '628100000001')).toBe(i);
+        vi.advanceTimersByTime(500);
+      }
+      expect(automation.recordSpamTick('main', 'group@g.us', '628100000001')).toBe(10);
+      expect(automation.recordSpamTick('main', 'group@g.us', '628100000002')).toBe(1);
+      expect(automation.recordSpamTick('main', 'group@g.us', '628100000001')).toBe(1);
+      vi.advanceTimersByTime(10_001);
+      expect(automation.recordSpamTick('main', 'group@g.us', '628100000001')).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
   it('scopes auto responses to one number and keeps global fallback', async () => {
     const { store, dispatcher } = buildTestHarness();
     await store.initialize([...COMMAND_CATALOG]);
@@ -1697,12 +1759,12 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     }
     expect(groupParticipantsUpdate).not.toHaveBeenCalled();
 
-    // 2. Non-admin member: 404 on first @lid JID retries phone JID and kicks cleanly on 8th message (Warn 3/3)
+    // 2. Non-admin member: one warning per 10 consecutive messages, kick on message 30 (Warn 3/3)
     groupParticipantsUpdate
       .mockResolvedValueOnce([{ status: '404', jid: '5544332211@lid' }])
       .mockResolvedValueOnce([{ status: '200', jid: '6285711223344@s.whatsapp.net' }]);
 
-    for (let i = 1; i <= 8; i++) {
+    for (let i = 1; i <= 30; i++) {
       await internal.handleUpsertMessage(
         socket,
         {
@@ -1734,7 +1796,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     // 3. When bot lacks group admin (WhatsApp returns status 403), report failure honestly instead of false kick message
     groupParticipantsUpdate.mockResolvedValue([{ status: '403', jid: '5544332211@lid' }]);
-    for (let i = 9; i <= 11; i++) {
+    for (let i = 31; i <= 60; i++) {
       await internal.handleUpsertMessage(
         socket,
         {

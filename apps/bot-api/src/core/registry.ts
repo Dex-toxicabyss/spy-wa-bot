@@ -467,7 +467,7 @@ const GROUP_COMMANDS = makeBaileys('GROUP', [
   { name: 'whitelistkudeta', description: 'Daftar admin yang dikecualikan dari antikudeta.', aliases: ['wlkudeta'], adminOnly: true, reason: 'Moderasi admin membutuhkan Baileys.' },
   { name: 'antilinkchannel', description: 'Tindak tautan saluran WhatsApp di grup.', aliases: ['antilinkch'], adminOnly: true, reason: 'Inspeksi pesan grup membutuhkan Baileys.' },
   { name: 'antiluar', description: 'Keluarkan anggota baru bernomor luar negeri otomatis.', aliases: ['antiasing', 'antiforeign'], banRisk: 'medium', adminOnly: true, reason: 'Event join peserta grup membutuhkan Baileys.' },
-  { name: 'antispam', description: 'Tindak anggota yang mengirim pesan beruntun spam.', adminOnly: true, reason: 'Deteksi rate pesan grup membutuhkan Baileys.' },
+  { name: 'antispam', description: 'Tindak anggota setelah 10 pesan berturut-turut dengan jeda maksimal 10 detik per pesan.', adminOnly: true, reason: 'Deteksi rate pesan grup membutuhkan Baileys.' },
   { name: 'antisticker', description: 'Tindak pengiriman stiker di grup.', aliases: ['antistiker'], adminOnly: true, reason: 'Filter tipe pesan stiker membutuhkan Baileys.' },
   { name: 'antitagall', description: 'Tindak anggota yang me-mention seluruh anggota.', aliases: ['antihidetag', 'antimention'], adminOnly: true, reason: 'Inspeksi mentionJids membutuhkan Baileys.' },
   { name: 'antitagsw', description: 'Tindak anggota yang men-tag grup ke WhatsApp Status.', aliases: ['antigroupsw', 'antigcsw'], adminOnly: true, reason: 'Event status tag grup membutuhkan Baileys.' },

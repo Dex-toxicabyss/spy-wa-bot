@@ -263,7 +263,7 @@ export class BaileysAutomationService {
   private readonly messageCache = new Map<string, CachedWaMessage>();
   private readonly messageByIdCache = new Map<string, CachedWaMessage>();
   private readonly processedRevokes = new Set<string>();
-  private readonly spamWindows = new Map<string, number[]>();
+  private readonly spamStreaks = new Map<string, { senderPhone: string; count: number; lastAt: number }>();
   private readonly adminDemoteWindows = new Map<string, number[]>();
   private readonly captchas = new Map<string, PendingCaptcha>();
   private readonly messageSenders = new Map<
@@ -418,12 +418,18 @@ export class BaileysAutomationService {
   }
 
   recordSpamTick(namespace: string, chatId: string, userPhone: string): number {
-    const key = `${namespace}:${chatId}:${userPhone}`;
+    const key = `${namespace}:${chatId}`;
     const now = Date.now();
-    const recent = (this.spamWindows.get(key) ?? []).filter((ts) => now - ts < 7000);
-    recent.push(now);
-    this.spamWindows.set(key, recent);
-    return recent.length;
+    const previous = this.spamStreaks.get(key);
+    const count = previous?.senderPhone === userPhone && now - previous.lastAt <= 10_000
+      ? previous.count + 1 : 1;
+    this.spamStreaks.delete(key);
+    this.spamStreaks.set(key, { senderPhone: userPhone, count, lastAt: now });
+    if (this.spamStreaks.size > 10_000) {
+      const oldest = this.spamStreaks.keys().next().value;
+      if (oldest) this.spamStreaks.delete(oldest);
+    }
+    return count;
   }
 
   recordAdminDemote(namespace: string, chatId: string, actorJid: string): number {
