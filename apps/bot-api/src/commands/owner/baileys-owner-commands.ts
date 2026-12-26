@@ -9,6 +9,7 @@ import {
   spyUsageError,
 } from '../../core/formatter.js';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
+import { normalizeAutoResponPhone } from '../../store/auto-respon-key.js';
 import type { CommandExecutionContext } from '../context.js';
 
 const OWNER_BOOL_TOGGLES: Record<
@@ -17,7 +18,6 @@ const OWNER_BOOL_TOGGLES: Record<
     key:
       | 'autoread'
       | 'autotyping'
-      | 'anticall'
       | 'readsw'
       | 'antideletepc'
       | 'antideleteself'
@@ -31,7 +31,6 @@ const OWNER_BOOL_TOGGLES: Record<
 > = {
   autoread: { key: 'autoread', label: 'Auto Read Pesan' },
   autotyping: { key: 'autotyping', label: 'Auto Typing Indicator' },
-  anticall: { key: 'anticall', label: 'Anti-Call (Tolak Panggilan)' },
   readsw: { key: 'readsw', label: 'Auto Read Story/Status' },
   antideletepc: { key: 'antideletepc', label: 'Anti-Delete Chat Pribadi' },
   antideleteself: {
@@ -87,6 +86,45 @@ export async function handleBaileysOwnerAction(ctx: CommandExecutionContext): Pr
       ],
       footer: 'Tautkan perangkat melalui QR atau Pairing Code di Dashboard terlebih dahulu.',
     });
+    await adapter.sendText(targetJid, msg);
+    return msg;
+  }
+
+  if (name === 'anticall') {
+    const first = args[0]?.toLowerCase();
+    const phone = first ? normalizeAutoResponPhone(first) : null;
+    if (first === 'list') {
+      const overrides = Object.entries(rootState.anticallNumbers)
+        .map(([number, enabled]) => `${number}: ${enabled ? 'TOLAK' : 'IZINKAN'}`);
+      const msg = `Anti-call global: *${rootState.anticall ? 'AKTIF' : 'NONAKTIF'}*\nOverride nomor:\n${overrides.length ? overrides.join('\n') : '(kosong)'}`;
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    if (phone) {
+      const action = args[1]?.toLowerCase();
+      if (action === 'default' || action === 'reset') {
+        delete rootState.anticallNumbers[phone];
+      } else if (['on', 'off', 'aktif', 'mati', '1', '0', 'true', 'false'].includes(action ?? '')) {
+        rootState.anticallNumbers[phone] = parseToggleArg(action, false);
+      } else {
+        const msg = `Format: ${prefix}anticall <nomor> on/off/default`;
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      await automation.persistState(ns);
+      const mode = rootState.anticallNumbers[phone];
+      const msg = `Anti-call ${phone}: *${mode === undefined ? 'IKUT GLOBAL' : mode ? 'TOLAK' : 'IZINKAN'}*`;
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    if (first && !['on', 'off', 'aktif', 'mati', '1', '0', 'true', 'false'].includes(first)) {
+      const msg = `Format: ${prefix}anticall on/off, ${prefix}anticall <nomor> on/off/default, atau ${prefix}anticall list`;
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    rootState.anticall = parseToggleArg(first, rootState.anticall);
+    await automation.persistState(ns);
+    const msg = `Anti-call global: *${rootState.anticall ? 'AKTIF' : 'NONAKTIF'}*`;
     await adapter.sendText(targetJid, msg);
     return msg;
   }

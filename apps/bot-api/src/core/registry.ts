@@ -24,6 +24,12 @@ interface CmdSpec {
   requiresMedia?: boolean;
 }
 
+function isModerationCommand(category: CommandCategory, item: CmdSpec): boolean {
+  return item.name.startsWith('anti') ||
+    (category === 'GROUP' && Boolean(item.adminOnly)) ||
+    ['ban', 'unban', 'block', 'unblock'].includes(item.name);
+}
+
 function makeCloud(category: CommandCategory, items: CmdSpec[]): CommandMetadata[] {
   return items.map((item) => ({
     name: item.name,
@@ -35,7 +41,7 @@ function makeCloud(category: CommandCategory, items: CmdSpec[]): CommandMetadata
     cloudApiSupported: true,
     requiredAdapter: 'whatsapp-cloud',
     enabled: true,
-    cooldownSeconds: item.cooldown ?? 3,
+    cooldownSeconds: isModerationCommand(category, item) ? 0 : item.cooldown ?? 3,
     limitCost: item.limitCost ?? 0,
     coinCost: item.coinCost ?? 0,
     accessLevel: item.accessLevel ?? (item.minPlan && item.minPlan !== 'FREE' ? 'premium' : 'public'),
@@ -64,7 +70,7 @@ function makeBaileys(
     requiredAdapter: 'baileys',
     unavailableReason: item.reason,
     enabled: true,
-    cooldownSeconds: item.cooldown ?? 5,
+    cooldownSeconds: isModerationCommand(category, item) ? 0 : item.cooldown ?? 5,
     limitCost: item.limitCost ?? 0,
     coinCost: item.coinCost ?? 0,
     accessLevel: item.accessLevel ?? (item.minPlan && item.minPlan !== 'FREE' ? 'premium' : 'public'),

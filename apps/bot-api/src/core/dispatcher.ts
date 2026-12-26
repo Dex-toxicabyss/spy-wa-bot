@@ -626,7 +626,8 @@ export class CommandDispatcher {
       }
     }
 
-    if (cmd.groupOnly && !isGroup && !(cmd.name === 'antiedit' && isOwner)) {
+    const ownerGlobalGroupToggle = isOwner && cmd.category === 'GROUP' && /^global(?:\s|$)/i.test(rawArgs);
+    if (cmd.groupOnly && !isGroup && !(cmd.name === 'antiedit' && isOwner) && !ownerGlobalGroupToggle) {
       const msg = spyCard({
         title: 'KHUSUS OBROLAN GRUP',
         sections: [{ lines: [`Jalankan ${config.prefix}${cmd.name} di dalam grup WhatsApp.`] }],

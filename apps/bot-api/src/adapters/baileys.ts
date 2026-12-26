@@ -676,9 +676,12 @@ export class BaileysAdapter implements MessagingAdapter {
   ): Promise<void> {
     if (!this.automation) return;
     const rootState = await this.automation.getState(this.namespace);
-    if (!rootState.anticall) return;
     for (const call of calls) {
-      if (call.status !== 'offer' || this.isBotOwner(this.pickDisplayPhone(call.from))) continue;
+      if (call.status !== 'offer') continue;
+      if (call.from.endsWith('@lid')) await this.resolveLidViaSignal(sock, call.from);
+      const callerPhone = this.pickDisplayPhone(call.from);
+      if (this.isBotOwner(callerPhone)) continue;
+      if (!(rootState.anticallNumbers[callerPhone] ?? rootState.anticall)) continue;
       const key = `${call.from}:${call.id}`;
       if (this.processedCallOffers.has(key)) continue;
       try {

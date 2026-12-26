@@ -114,6 +114,59 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(rejectCall).toHaveBeenCalledTimes(1);
     expect(rejectCall).toHaveBeenCalledWith('call-member', '6285711223344@s.whatsapp.net');
     expect(sendMessage.mock.calls.filter((call) => call[0] === '6285711223344@s.whatsapp.net')).toHaveLength(1);
+    state.anticallNumbers['6285711223344'] = false;
+    await internal.handleIncomingCalls(socket, [{ id: 'call-allowed', from: '6285711223344@s.whatsapp.net', status: 'offer' }]);
+    expect(rejectCall).toHaveBeenCalledTimes(1);
+    state.anticall = false;
+    state.anticallNumbers['6285711223344'] = true;
+    await internal.handleIncomingCalls(socket, [{ id: 'call-specific', from: '6285711223344@s.whatsapp.net', status: 'offer' }]);
+    expect(rejectCall).toHaveBeenCalledTimes(2);
+  });
+  it('applies group toggles globally to existing and future groups with local overrides', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket } = createMockSocket();
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'], onMessage: async () => {} });
+    const firstGroup = '120363000111@g.us';
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    const secondGroup = '120363000222@g.us';
+    await automation.getGroupState('main', firstGroup);
+    for (const feature of ['antidelete', 'antilink', 'antispam', 'welcome']) {
+      await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+        replyJid: '6281234567890@s.whatsapp.net', messageText: `!${feature} global on`,
+        adapterOverride: adapter, baileysSocket: socket });
+    }
+    const first = await automation.getGroupState('main', firstGroup);
+    const second = await automation.getGroupState('main', secondGroup);
+    for (const feature of ['antidelete', 'antilink', 'antispam', 'welcome'] as const) {
+      expect(first[feature]).toBe(true);
+      expect(second[feature]).toBe(true);
+    }
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: firstGroup, messageText: '!antilink off', adapterOverride: adapter, baileysSocket: socket });
+    expect((await automation.getGroupState('main', firstGroup)).antilink).toBe(false);
+    expect((await automation.getGroupState('main', secondGroup)).antilink).toBe(true);
+    for (const feature of ['antidelete', 'antilink', 'antispam', 'welcome']) {
+      expect(COMMAND_CATALOG.find((command) => command.name === feature)?.cooldownSeconds).toBe(0);
+    }
+  });
+  it('sets anti-call per caller number from the owner command', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket } = createMockSocket();
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'], onMessage: async () => {} });
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    const send = async (messageText: string) => dispatcher.dispatchMessage({ senderPhone: '6281234567890',
+      senderName: 'Owner', replyJid: '6281234567890@s.whatsapp.net', messageText,
+      adapterOverride: adapter, baileysSocket: socket });
+    await send('!anticall on');
+    await send('!anticall 085711223344 off');
+    expect((await automation.getState('main')).anticall).toBe(true);
+    expect((await automation.getState('main')).anticallNumbers['6285711223344']).toBe(false);
+    await send('!anticall 085711223344 default');
+    expect((await automation.getState('main')).anticallNumbers['6285711223344']).toBeUndefined();
   });
   it('counts anti-spam only after 10 consecutive messages and resets on another sender or a long gap', () => {
     const automation = new BaileysAutomationService(null);

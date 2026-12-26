@@ -91,6 +91,10 @@ export interface GroupConfigState {
   memberLastActive: Record<string, number>;
 }
 
+export type GroupBooleanFlagKey = {
+  [K in keyof GroupConfigState]: GroupConfigState[K] extends boolean ? K : never;
+}[keyof GroupConfigState];
+
 export interface ScheduledAlarm {
   id: string;
   name: string;
@@ -124,6 +128,8 @@ export interface GlobalBotSettingsState {
   autoread: boolean;
   autotyping: boolean;
   anticall: boolean;
+  anticallNumbers: Record<string, boolean>;
+  globalGroupFlags: Partial<Record<GroupBooleanFlagKey, boolean>>;
   readsw: boolean;
   antideletepc: boolean;
   antieditpc?: boolean;
@@ -227,6 +233,8 @@ function createDefaultState(): GlobalBotSettingsState {
     autoread: false,
     autotyping: false,
     anticall: false,
+    anticallNumbers: {},
+    globalGroupFlags: {},
     readsw: false,
     antideletepc: false,
     antideleteself: false,
@@ -307,7 +315,7 @@ export class BaileysAutomationService {
   async getGroupState(namespace: string, groupId: string): Promise<GroupConfigState> {
     const root = await this.getState(namespace);
     if (!root.groups[groupId]) {
-      root.groups[groupId] = createDefaultGroupState();
+      root.groups[groupId] = { ...createDefaultGroupState(), ...root.globalGroupFlags };
     } else {
       root.groups[groupId] = { ...createDefaultGroupState(), ...root.groups[groupId] };
     }

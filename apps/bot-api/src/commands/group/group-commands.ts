@@ -146,6 +146,36 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   }
 
   const rootState = await automation.getState(ns);
+  const globalFlagSpec = GROUP_FLAG_MAP[name];
+  if (args[0]?.toLowerCase() === 'global' && globalFlagSpec) {
+    if (!ctx.isOwner) {
+      const msg = spyCard({ title: 'AKSES KHUSUS OWNER', sections: [{ lines: ['Pengaturan global hanya untuk owner bot.'] }] });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const mode = args[1]?.toLowerCase();
+    if (!['on', 'off', 'aktif', 'mati'].includes(mode ?? '')) {
+      const msg = spyUsageError({ command: name, prefix,
+        reason: 'Pilih global on atau global off.',
+        usage: `${prefix}${name} global <on|off>`,
+        examples: [`${prefix}${name} global on`, `${prefix}${name} global off`],
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const enabled = mode === 'on' || mode === 'aktif';
+    rootState.globalGroupFlags[globalFlagSpec.key] = enabled;
+    for (const group of Object.values(rootState.groups)) group[globalFlagSpec.key] = enabled;
+    await automation.persistState(ns);
+    const msg = spyCard({ title: 'PENGATURAN GLOBAL GRUP', badge: enabled ? 'AKTIF' : 'NONAKTIF',
+      sections: [{ lines: [
+        `• Fitur: *${globalFlagSpec.label}*`,
+        `• Grup yang diperbarui: *${Object.keys(rootState.groups).length}*`,
+        '• Grup baru mengikuti pengaturan global ini.',
+      ] }], footer: `Ubah satu grup saja dengan ${prefix}${name} <on|off> di grup tersebut.` });
+    await adapter.sendText(targetJid, msg);
+    return msg;
+  }
 
   if (!targetJid.endsWith('@g.us')) {
     if (name === 'antiedit' && ctx.isOwner) {
