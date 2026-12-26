@@ -233,7 +233,7 @@ export class CommandDispatcher {
     const automation = this.getAutomation();
     const rootState = await automation.getState(ns);
     const adapter = wrapReplyTargetAdapter(rawAdapter, input.senderPhone, input.replyJid,
-      rootState.privateGroupReplies && !isOwner, ownerNumbers,
+      rootState.privateGroupReplies, ownerNumbers,
       isOwner ? '👑 Owner KING YU RUI ZHEN' : undefined, user.pushName);
     const grpState = isGroup && input.replyJid ? await automation.getGroupState(ns, input.replyJid) : null;
     if (grpState?.groupPremium && !user.premium) {

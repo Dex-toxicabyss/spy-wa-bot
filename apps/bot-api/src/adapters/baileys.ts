@@ -1897,8 +1897,7 @@ export class BaileysAdapter implements MessagingAdapter {
     sock: WASocket, chatJid: string, senderPhone: string, senderName: string,
     reply: string, privateGroupReplies: boolean,
   ): Promise<void> {
-    const privateGroup = chatJid.endsWith('@g.us') && privateGroupReplies &&
-      !this.isBotOwner(senderPhone);
+    const privateGroup = chatJid.endsWith('@g.us') && privateGroupReplies;
     const namedReply = this.isBotOwner(senderPhone)
       ? `👑 Owner KING YU RUI ZHEN\n${reply}` : reply;
     const sent = await sock.sendMessage(privateGroup ? this.toJid(senderPhone) : chatJid, { text: namedReply });
