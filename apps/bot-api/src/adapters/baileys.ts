@@ -2222,6 +2222,24 @@ export class BaileysAdapter implements MessagingAdapter {
 
     if (upsertType !== 'notify') return;
 
+    // A sent message clears global AFK everywhere, or local AFK only in this group.
+    // Include fromMe so the linked account owner can end AFK by chatting normally.
+    if (this.automation && isGroup && rootState) {
+      const globalAfk = rootState.afkUsers[senderPhone];
+      const groupAfk = rootState.afkUsersByGroup[remoteJid]?.[senderPhone];
+      if (globalAfk || groupAfk) {
+        delete rootState.afkUsers[senderPhone];
+        if (groupAfk) delete rootState.afkUsersByGroup[remoteJid]![senderPhone];
+        await this.automation.persistState(this.namespace);
+        const mins = Math.max(1, Math.round((Date.now() - (groupAfk ?? globalAfk)!.since) / 60_000));
+        const sent = await sock.sendMessage(remoteJid, {
+          text: `👋 @${senderPhone} kembali online setelah AFK ${mins} menit.`,
+          mentions: [participantJid],
+        });
+        this.trackSentId(sent?.key.id);
+      }
+    }
+
     // 6. Group real-time automations (captcha, moderation, stats, afk, auto-list)
     if (this.automation && isGroup && !msg.key.fromMe) {
       const grp = await this.automation.getGroupState(this.namespace, remoteJid);
@@ -2397,25 +2415,14 @@ export class BaileysAdapter implements MessagingAdapter {
         if (!this.isGroupAdmin(meta, participantJid, participantAltJid, senderPhone)) return;
       }
 
-      // Check AFK clear & mention notification
-      const activeAfk = rootState?.afkUsers[senderPhone];
-      if (activeAfk && rootState) {
-        delete rootState.afkUsers[senderPhone];
-        await this.automation.persistState(this.namespace);
-        const mins = Math.max(1, Math.round((Date.now() - activeAfk.since) / 60_000));
-        const sent = await sock.sendMessage(remoteJid, {
-          text: `👋 @${senderPhone} kembali online setelah AFK ${mins} menit.`,
-          mentions: [participantJid],
-        });
-        this.trackSentId(sent?.key.id);
-      }
+      // Check AFK mention notification
       if (ctxInfo?.mentionedJid?.length && rootState) {
         for (const mJid of ctxInfo.mentionedJid) {
           if (isLidJid(mJid)) {
             await this.resolveLidViaSignal(sock, mJid);
           }
           const mPhone = this.pickDisplayPhone(mJid);
-          const afk = rootState.afkUsers[mPhone];
+          const afk = rootState.afkUsersByGroup[remoteJid]?.[mPhone] ?? rootState.afkUsers[mPhone];
           if (afk && mPhone !== senderPhone) {
             const mins = Math.max(1, Math.round((Date.now() - afk.since) / 60_000));
             const sent = await sock.sendMessage(remoteJid, {

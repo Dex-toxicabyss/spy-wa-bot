@@ -147,6 +147,7 @@ export interface GlobalBotSettingsState {
   blacklistGlobal: string[];
   allowedGroups: string[];
   afkUsers: Record<string, { reason: string; since: number }>;
+  afkUsersByGroup: Record<string, Record<string, { reason: string; since: number }>>;
   aiMemories: Record<string, string[]>;
   alarms: ScheduledAlarm[];
   reminders: ScheduledReminder[];
@@ -252,6 +253,7 @@ function createDefaultState(): GlobalBotSettingsState {
     blacklistGlobal: [],
     allowedGroups: [],
     afkUsers: {},
+    afkUsersByGroup: {},
     aiMemories: {},
     alarms: [],
     reminders: [],

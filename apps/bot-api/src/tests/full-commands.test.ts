@@ -2732,6 +2732,38 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       }),
     );
   });
+  it('scopes AFK here to one group and clears it only after speaking there', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'], onMessage: async () => {} });
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    const first = '120363000111@g.us';
+    const second = '120363000222@g.us';
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: first, messageText: '!afk here Istirahat', adapterOverride: adapter, baileysSocket: socket });
+    const state = await automation.getState('main');
+    expect(state.afkUsers['6281234567890']).toBeUndefined();
+    expect(state.afkUsersByGroup[first]?.['6281234567890']?.reason).toBe('Istirahat');
+    const internal = adapter as unknown as { handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void> };
+    const mention = (group: string, id: string) => ({ key: { remoteJid: group, id,
+      fromMe: false, participant: '6285711223344@s.whatsapp.net' }, message: {
+      extendedTextMessage: { text: '@owner', contextInfo: { mentionedJid: ['6281234567890@s.whatsapp.net'] } },
+    } });
+    sendMessage.mockClear();
+    await internal.handleUpsertMessage(socket, mention(second, 'afk-other'), 'notify');
+    expect(sendMessage.mock.calls.some((call) => String(call[1]?.text).includes('sedang AFK'))).toBe(false);
+    await internal.handleUpsertMessage(socket, mention(first, 'afk-here'), 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[0] === first &&
+      String(call[1]?.text).includes('sedang AFK'))).toBe(true);
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: second, id: 'owner-other', fromMe: true },
+      message: { conversation: 'halo' } }, 'notify');
+    expect(state.afkUsersByGroup[first]?.['6281234567890']).toBeDefined();
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: first, id: 'owner-here', fromMe: true },
+      message: { conversation: 'sudah balik' } }, 'notify');
+    expect(state.afkUsersByGroup[first]?.['6281234567890']).toBeUndefined();
+  });
 
   it('blocks non-admin group controls and only charges limit after valid command execution', async () => {
     const { store, sim, dispatcher, automation } = buildTestHarness();

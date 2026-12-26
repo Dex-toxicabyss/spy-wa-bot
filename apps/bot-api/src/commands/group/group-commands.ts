@@ -1030,8 +1030,18 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   }
 
   if (name === 'afk') {
-    const reason = rawArgs.trim() || 'Sedang sibuk';
-    rootState.afkUsers[senderPhone] = { reason, since: Date.now() };
+    const groupOnly = /^(?:here|group|grup)(?:\s|$)/i.test(rawArgs.trim());
+    const reason = (groupOnly
+      ? rawArgs.trim().replace(/^(?:here|group|grup)(?:\s+|$)/i, '')
+      : rawArgs.trim()) || 'Sedang sibuk';
+    if (groupOnly) {
+      delete rootState.afkUsers[senderPhone];
+      rootState.afkUsersByGroup[targetJid] ??= {};
+      rootState.afkUsersByGroup[targetJid]![senderPhone] = { reason, since: Date.now() };
+    } else {
+      for (const groupAfk of Object.values(rootState.afkUsersByGroup)) delete groupAfk[senderPhone];
+      rootState.afkUsers[senderPhone] = { reason, since: Date.now() };
+    }
     await automation.persistState(ns);
     const msg = spyCard({
       title: 'MODE AFK AKTIF',
@@ -1041,6 +1051,7 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
           lines: [
             `• Pengguna: *${ctx.senderName}*`,
             `• Alasan: "${reason}"`,
+            `• Berlaku: *${groupOnly ? 'Grup ini saja' : 'Semua grup'}*`,
             `• Mulai Sejak: ${formatWibTime()}`,
           ],
         },
