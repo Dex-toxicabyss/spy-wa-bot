@@ -4,33 +4,49 @@ import {
   downloadContentFromMessage,
   downloadMediaMessage,
   type proto,
-} from '@whiskeysockets/baileys';
+} from 'baileys';
+
+const FUTURE_PROOF_WRAPPER_KEYS = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'editedMessage',
+  'deviceSentMessage',
+  'documentWithCaptionMessage',
+  'associatedChildMessage',
+  'groupMentionedMessage',
+  'botInvokeMessage',
+  'lottieStickerMessage',
+  'limitSharingMessage',
+  'groupStatusMessage',
+  'groupStatusMessageV2',
+  'botForwardedMessage',
+  'questionMessage',
+  'questionReplyMessage',
+] as const;
+
+export function unwrapSingleWaWrapper(
+  msg?: proto.IMessage | null,
+  options?: { skipEdited?: boolean },
+): proto.IMessage | null | undefined {
+  if (!msg) return null;
+  for (const key of FUTURE_PROOF_WRAPPER_KEYS) {
+    if (options?.skipEdited && key === 'editedMessage') continue;
+    const inner = msg[key]?.message;
+    if (inner) return inner;
+  }
+  return null;
+}
 
 export function unwrapWaMessageContent(
   msg?: proto.IMessage | null,
   depth = 0,
 ): proto.IMessage | null | undefined {
   if (!msg || depth >= 8) return msg;
-  if (msg.ephemeralMessage?.message) {
-    return unwrapWaMessageContent(msg.ephemeralMessage.message, depth + 1);
-  }
-  if (msg.viewOnceMessage?.message) {
-    return unwrapWaMessageContent(msg.viewOnceMessage.message, depth + 1);
-  }
-  if (msg.viewOnceMessageV2?.message) {
-    return unwrapWaMessageContent(msg.viewOnceMessageV2.message, depth + 1);
-  }
-  if (msg.viewOnceMessageV2Extension?.message) {
-    return unwrapWaMessageContent(msg.viewOnceMessageV2Extension.message, depth + 1);
-  }
-  if (msg.editedMessage?.message) {
-    return unwrapWaMessageContent(msg.editedMessage.message, depth + 1);
-  }
-  if (msg.deviceSentMessage?.message) {
-    return unwrapWaMessageContent(msg.deviceSentMessage.message, depth + 1);
-  }
-  if (msg.documentWithCaptionMessage?.message) {
-    return unwrapWaMessageContent(msg.documentWithCaptionMessage.message, depth + 1);
+  const inner = unwrapSingleWaWrapper(msg);
+  if (inner) {
+    return unwrapWaMessageContent(inner, depth + 1);
   }
   return msg;
 }
@@ -47,23 +63,13 @@ export function hasViewOnceWrapper(msg?: proto.IMessage | null, depth = 0): bool
   if (
     msg.imageMessage?.viewOnce ||
     msg.videoMessage?.viewOnce ||
-    msg.audioMessage?.viewOnce
+    msg.audioMessage?.viewOnce ||
+    msg.ptvMessage?.viewOnce
   ) {
     return true;
   }
-  if (msg.ephemeralMessage?.message) {
-    return hasViewOnceWrapper(msg.ephemeralMessage.message, depth + 1);
-  }
-  if (msg.deviceSentMessage?.message) {
-    return hasViewOnceWrapper(msg.deviceSentMessage.message, depth + 1);
-  }
-  if (msg.editedMessage?.message) {
-    return hasViewOnceWrapper(msg.editedMessage.message, depth + 1);
-  }
-  if (msg.documentWithCaptionMessage?.message) {
-    return hasViewOnceWrapper(msg.documentWithCaptionMessage.message, depth + 1);
-  }
-  return false;
+  const inner = unwrapSingleWaWrapper(msg);
+  return inner ? hasViewOnceWrapper(inner, depth + 1) : false;
 }
 
 type MediaSlot =
@@ -77,6 +83,7 @@ function extractMediaSlot(content?: proto.IMessage | null): MediaSlot | null {
   if (!content) return null;
   if (content.imageMessage) return { kind: 'image', node: content.imageMessage };
   if (content.videoMessage) return { kind: 'video', node: content.videoMessage };
+  if (content.ptvMessage) return { kind: 'video', node: content.ptvMessage };
   if (content.stickerMessage) return { kind: 'sticker', node: content.stickerMessage };
   if (content.audioMessage) return { kind: 'audio', node: content.audioMessage };
   if (content.documentMessage) return { kind: 'document', node: content.documentMessage };

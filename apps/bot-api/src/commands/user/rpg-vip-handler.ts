@@ -1,4 +1,15 @@
 import type { VipTier } from '@spy/shared';
+import {
+  formatNumber,
+  formatWibTime,
+  maskPhone,
+  progressBar,
+  spyCard,
+  spyCooldownError,
+  spyEmptyList,
+  spyPaywall,
+  spyUsageError,
+} from '../../core/formatter.js';
 import { CRYPTO_PRICES, SHOP_ITEMS } from '../../data/knowledge-base.js';
 import type { BotUserRecord } from '../../store/types.js';
 import { safeFetchJson } from '../../utils/http.js';
@@ -57,9 +68,43 @@ function computeRegeneratedEnergy(user: BotUserRecord): { energy: number; maxEne
   return { energy, maxEnergy: user.maxEnergy, nowIso: new Date().toISOString() };
 }
 
+function renderShopDesc(desc: string, prefix: string): string {
+  return desc.replaceAll('{prefix}', prefix).replace(/!([a-z]+)/g, `${prefix}$1`);
+}
+
+function buildUpgradeCard(user: BotUserRecord, prefix: string): string {
+  return spyCard({
+    title: 'UPGRADE PAKET VIP',
+    badge: user.vipTier,
+    sections: [
+      {
+        lines: [
+          `• Paket Saat Ini: *${user.vipTier}*`,
+          `• Saldo Dompet: *${formatNumber(user.points)} Points*`,
+        ],
+      },
+      {
+        heading: 'Pilihan Paket 30 Hari',
+        lines: [
+          `• *PRO* (5.000 Points): Unlimited Limit, AI + Maker PRO, Multiplier *1.5x*`,
+          `• *ULTIMATE* (10.000 Points): Semua fitur PRO + 8 Max Games + AutoFarm + Multiplier *2.0x*`,
+        ],
+      },
+      {
+        heading: 'Cara Upgrade',
+        lines: [
+          `• \`${prefix}buy pro\` — Aktivasi PRO 30 hari`,
+          `• \`${prefix}buy ultimate\` — Aktivasi ULTIMATE 30 hari`,
+        ],
+      },
+    ],
+    footer: `Kumpulkan Points lewat ${prefix}daily, ${prefix}mine, atau ${prefix}tebakkata.`,
+  });
+}
+
 export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, config, store, user, args, rawArgs, adapter, senderPhone, isOwner } = ctx;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
   const name = command.name;
   const multiplier = getVipMultiplier(user.vipTier);
 
@@ -69,8 +114,15 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       const elapsed = now - new Date(user.lastDailyAt).getTime();
       const cooldownMs = 86_400_000;
       if (elapsed < cooldownMs) {
-        const remHours = Math.ceil((cooldownMs - elapsed) / 3_600_000);
-        const msg = `⏳ Kamu sudah klaim *${prefix}daily* hari ini. Tunggu *${remHours} jam* lagi.`;
+        const remainingSec = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+        const msg = spyCooldownError({
+          command: 'daily',
+          prefix,
+          remainingSec,
+          tierHint: user.premium
+            ? `Kamu juga dapat mengklaim bonus ekstra melalui *${prefix}vipdaily* untuk tier *${user.vipTier}*.`
+            : `Upgrade ke PRO/ULTIMATE untuk menikmati multiplier reward 1.5x–2.0x setiap kali klaim.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -86,7 +138,21 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       lastEnergyAt: new Date(now).toISOString(),
       lastDailyAt: new Date(now).toISOString(),
     });
-    const msg = `🎁 *Daily Claim (${user.vipTier} ${multiplier}x)!*\n• +${rewardPts} Points (Dompet: ${updated?.points})\n• +${rewardLim} Limit (Total: ${updated?.limitRemaining})\n• +${rewardExp} EXP & Full Energy ⚡`;
+    const msg = spyCard({
+      title: 'KLAIM HARIAN',
+      badge: `${user.vipTier} ${multiplier}x`,
+      sections: [
+        {
+          lines: [
+            `• Points Diterima: *+${formatNumber(rewardPts)}* (Total: *${formatNumber(updated?.points ?? user.points + rewardPts)}*)`,
+            `• Limit Harian: *+${formatNumber(rewardLim)}* (Sisa: *${formatNumber(updated?.limitRemaining ?? user.limitRemaining + rewardLim)}*)`,
+            `• Bonus EXP: *+${formatNumber(rewardExp)} EXP*`,
+            `• Energy RPG: \`${progressBar(user.maxEnergy, user.maxEnergy, 10)}\``,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}profile untuk melihat ringkasan akun atau ${prefix}shop untuk belanja.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -94,26 +160,55 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
   if (name === 'weekly') {
     const now = Date.now();
     if (user.lastWeeklyAt && now - new Date(user.lastWeeklyAt).getTime() < 7 * 86_400_000) {
-      const msg = `⏳ Bonus mingguan *${prefix}weekly* sudah diklaim minggu ini.`;
+      const remainingSec = Math.max(
+        1,
+        Math.ceil((7 * 86_400_000 - (now - new Date(user.lastWeeklyAt).getTime())) / 1000),
+      );
+      const msg = spyCooldownError({
+        command: 'weekly',
+        prefix,
+        remainingSec,
+        tierHint: `Klaim mingguan aktif setiap 7 hari. Sambil menunggu, manfaatkan ${prefix}daily atau ${prefix}mine.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const pts = Math.round(2500 * multiplier);
     const expGain = Math.round(200 * multiplier);
-    await store.updateUser(user.phone, {
+    const updated = await store.updateUser(user.phone, {
       pointsDelta: pts,
       limitRemaining: user.limitRemaining + 30,
       expDelta: expGain,
       lastWeeklyAt: new Date(now).toISOString(),
     });
-    const msg = `🎉 *Weekly Claim (${user.vipTier})!* +${pts.toLocaleString('id-ID')} Points, +30 Limit, +${expGain} EXP.`;
+    const msg = spyCard({
+      title: 'KLAIM MINGGUAN',
+      badge: `${user.vipTier} ${multiplier}x`,
+      sections: [
+        {
+          lines: [
+            `• Points: *+${formatNumber(pts)}* (Dompet: *${formatNumber(updated?.points ?? user.points + pts)}*)`,
+            `• Bonus Limit: *+30 Limit*`,
+            `• Bonus EXP: *+${formatNumber(expGain)} EXP*`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}deposit all untuk mengamankan Points ke Bank ATM.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'vipdaily') {
     if (!isOwner && !user.premium) {
-      const msg = `⭐ Command *${prefix}vipdaily* khusus member *PRO / ULTIMATE*! Ketik *${prefix}buy premium*.`;
+      const msg = spyPaywall({
+        command: 'vipdaily',
+        prefix,
+        requiredTier: 'PRO',
+        creditCost: 5000,
+        currentCredits: user.points,
+        perkHighlight: 'Klaim harian eksklusif +1.000 Points (hingga +2.000 ULTIMATE), +120 EXP & isi ulang Energy penuh.',
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -129,66 +224,149 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       energy: user.maxEnergy,
       lastEnergyAt: new Date().toISOString(),
     });
-    const msg = `👑 *VIP Daily (${user.vipTier} ${multiplier}x)!*\n• +${pts.toLocaleString('id-ID')} Points\n• +${expGain} EXP\n• Energy dipulihkan penuh ⚡`;
+    const msg = spyCard({
+      title: 'KLAIM VIP HARIAN',
+      badge: `${user.vipTier} ${multiplier}x`,
+      sections: [
+        {
+          lines: [
+            `• Hadiah Points: *+${formatNumber(pts)} Points*`,
+            `• Hadiah EXP: *+${formatNumber(expGain)} EXP*`,
+            `• Energy RPG: \`${progressBar(user.maxEnergy, user.maxEnergy, 10)}\` (Penuh)`,
+          ],
+        },
+      ],
+      footer: `Belanjakan hasilmu di ${prefix}vipshop untuk perlengkapan tier EPIC/LEGENDARY.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'limit') {
-    const msg = `⚡ Sisa Limit: *${user.limitRemaining}* (Tier: *${user.vipTier}*${user.premium ? ' ⭐' : ''}).`;
+    const msg = spyCard({
+      title: 'KUOTA LIMIT HARIAN',
+      badge: user.vipTier,
+      sections: [
+        {
+          lines: [
+            `• Sisa Limit: ${user.premium ? '*Unlimited*' : `*${formatNumber(user.limitRemaining)} Limit*`}`,
+            `• Paket Akun: *${user.vipTier}*`,
+            `• Saldo Dompet: *${formatNumber(user.points)} Points*`,
+          ],
+        },
+      ],
+      footer: user.premium
+        ? `Nikmati akses bebas limit bersama status ${user.vipTier}.`
+        : `Tambah kuota lewat ${prefix}daily atau ${prefix}buy limit 5.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'cekpremium') {
     const expStr = user.premiumExpiredAt
-      ? new Date(user.premiumExpiredAt).toLocaleDateString('id-ID')
-      : 'Tidak terbatas';
-    const msg = user.premium
-      ? `⭐ Akun *${user.pushName}* berstatus *${user.vipTier}* (Multiplier ${multiplier}x, Kuota Multi-Bot >3 bot, Aktif hingga: ${expStr}).`
-      : `ℹ️ Akun *${user.pushName}* masih *FREE* (Kuota Multi-Bot max 3 bot). Ketik *${prefix}buy premium* (5.000 Points) untuk upgrade!`;
+      ? formatWibTime(user.premiumExpiredAt, 'datetime')
+      : 'Tidak Terbatas';
+    const msg = spyCard({
+      title: 'STATUS KEANGGOTAAN',
+      badge: user.vipTier,
+      sections: [
+        {
+          lines: [
+            `• Akun: *${user.pushName}* (\`${maskPhone(user.phone)}\`)`,
+            `• Paket Aktif: *${user.vipTier}* (Multiplier *${multiplier}x*)`,
+            `• Kuota Studio: *${user.premium ? `Hingga ${ctx.env.PREMIUM_MAX_BOTS_PER_USER} bot` : `Maks ${ctx.env.FREE_MAX_BOTS_PER_USER} bot`}*`,
+            user.premium ? `• Berlaku Hingga: *${expStr}*` : `• Upgrade: Ketik \`${prefix}upgrade\``,
+          ],
+        },
+      ],
+      footer: user.premium
+        ? `Akses toko eksklusif melalui ${prefix}vipshop.`
+        : `Ketik ${prefix}upgrade untuk melihat rincian paket PRO & ULTIMATE.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'shop') {
-    const lines = [
-      `╭───「 SPY SHOP 」`,
-      `│ • limit — 50 Points / 1 Limit`,
-      `│ • premium — 5.000 Points (PRO 30 hari)`,
-      ...SHOP_ITEMS.map((i) => `│ • ${i.id} — ${i.buyPrice} Points (${i.description})`),
-      `╰────────────────────`,
-      `Gunakan: *${prefix}buy <item> [jumlah]*`,
-    ].join('\n');
+    const lines = spyCard({
+      title: 'SPY SHOP & KUOTA',
+      badge: `${formatNumber(user.points)} PTS`,
+      sections: [
+        {
+          heading: 'Kuota & Paket VIP',
+          lines: [
+            '• `limit` — 50 Points / 1 Limit',
+            '• `pro` — 5.000 Points (PRO 30 hari)',
+            '• `ultimate` — 10.000 Points (ULTIMATE 30 hari)',
+          ],
+        },
+        {
+          heading: 'Perlengkapan RPG',
+          lines: SHOP_ITEMS.map(
+            (i) =>
+              `• \`${i.id}\` — ${formatNumber(i.buyPrice)} Pts (${renderShopDesc(i.description, prefix)})`,
+          ),
+        },
+      ],
+      footer: `Beli dengan ${prefix}buy <item> [jumlah] (contoh: ${prefix}buy limit 5).`,
+    });
     await adapter.sendText(senderPhone, lines);
     return 'Katalog shop dikirim';
   }
 
   if (name === 'vipshop') {
     if (!isOwner && !user.premium) {
-      const msg = `⭐ *VIP Shop* khusus member *PRO / ULTIMATE*. Ketik *${prefix}buy premium*.`;
+      const msg = spyPaywall({
+        command: 'vipshop',
+        prefix,
+        requiredTier: 'PRO',
+        creditCost: 5000,
+        currentCredits: user.points,
+        perkHighlight: 'Akses item langka EPIC & LEGENDARY (Dragon Pickaxe, Golden Rod, Mythic Crate).',
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const itemReq = (args[0] || '').toLowerCase();
     if (!itemReq) {
-      const lines = [
-        `╭───「 VIP SHOP (${user.vipTier}) 」`,
-        ...VIP_SHOP_ITEMS.map((i) => `│ • ${i.id} [${i.minTier}] — ${i.price} Points (${i.rarity})`),
-        `╰────────────────────`,
-        `Beli dengan: *${prefix}vipshop <item_id>*`,
-      ].join('\n');
+      const lines = spyCard({
+        title: 'VIP SHOP EKSKLUSIF',
+        badge: user.vipTier,
+        sections: [
+          {
+            lines: VIP_SHOP_ITEMS.map(
+              (i) =>
+                `• \`${i.id}\` [${i.minTier}] — ${formatNumber(i.price)} Pts (${i.rarity})`,
+            ),
+          },
+        ],
+        footer: `Beli langsung lewat ${prefix}vipshop <item_id>.`,
+      });
       await adapter.sendText(senderPhone, lines);
       return 'Katalog VIP Shop dikirim';
     }
     const vipItem = VIP_SHOP_ITEMS.find((i) => i.id === itemReq);
     if (!vipItem) {
-      const msg = `❌ Item VIP "${itemReq}" tidak ditemukan.`;
+      const msg = spyUsageError({
+        command: 'vipshop',
+        prefix,
+        reason: `Item VIP "${itemReq}" tidak ditemukan di katalog.`,
+        usage: `${prefix}vipshop <item_id>`,
+        examples: [`${prefix}vipshop dragon_pickaxe`, `${prefix}vipshop golden_rod`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (!isOwner && !isTierAtLeast(user.vipTier, vipItem.minTier)) {
-      const msg = `🔒 Item *${vipItem.name}* membutuhkan tier *${vipItem.minTier}*.`;
+      const msg = spyPaywall({
+        command: `vipshop ${vipItem.id}`,
+        prefix,
+        requiredTier: vipItem.minTier,
+        creditCost: 10000,
+        currentCredits: user.points,
+        perkHighlight: `Item ${vipItem.name} [${vipItem.rarity}] hanya tersedia untuk anggota paket ${vipItem.minTier}.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -198,17 +376,57 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       item: { itemCode: vipItem.id, quantity: 1, rarity: vipItem.rarity },
     });
     const msg = res.ok
-      ? `👑 Berhasil membeli *${vipItem.name}* [${vipItem.rarity}] seharga ${vipItem.price} Points!`
-      : `❌ Gagal: ${res.reason}`;
+      ? spyCard({
+          title: 'PEMBELIAN VIP SELESAI',
+          badge: vipItem.rarity,
+          sections: [
+            {
+              lines: [
+                `• Item: *${vipItem.name}*`,
+                `• Total Bayar: *${formatNumber(vipItem.price)} Points*`,
+                `• Sisa Dompet: *${formatNumber(res.user?.points ?? user.points - vipItem.price)} Points*`,
+              ],
+            },
+          ],
+          footer: `Cek tas perlengkapanmu dengan ${prefix}inventory.`,
+        })
+      : spyCard({
+          title: 'TRANSAKSI BELUM DIPROSES',
+          badge: 'SALDO',
+          sections: [
+            {
+              lines: [
+                `• Kendala: ${res.reason ?? 'Saldo Points tidak mencukupi.'}`,
+                `• Harga Item: *${formatNumber(vipItem.price)} Points*`,
+                `• Dompet Saat Ini: *${formatNumber(user.points)} Points*`,
+              ],
+            },
+          ],
+          footer: `Tarik tabungan lewat ${prefix}withdraw atau klaim ${prefix}vipdaily.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'buy') {
+    const isUpgradeAlias = (ctx.invokedCommand ?? '').toLowerCase() === 'upgrade';
     const itemId = (args[0] || '').toLowerCase();
     const qty = Math.max(1, Number.parseInt(args[1] || '1', 10) || 1);
+
+    if ((isUpgradeAlias && !itemId) || itemId === 'upgrade') {
+      const upgradeCard = buildUpgradeCard(user, prefix);
+      await adapter.sendText(senderPhone, upgradeCard);
+      return upgradeCard;
+    }
+
     if (!itemId) {
-      const msg = `Gunakan: *${prefix}buy <limit|premium|item_id> [jumlah]*`;
+      const msg = spyUsageError({
+        command: 'buy',
+        prefix,
+        reason: 'Nama item atau paket yang ingin dibeli belum ditentukan.',
+        usage: `${prefix}buy <limit|pro|ultimate|item_id> [jumlah]`,
+        examples: [`${prefix}buy limit 5`, `${prefix}buy pro`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -221,31 +439,95 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
         limitDelta: qty,
       });
       const msg = res.ok
-        ? `✅ Berhasil membeli *+${qty} Limit* seharga *${cost} Points*! Sisa Limit: ${res.user?.limitRemaining}.`
-        : `❌ ${res.reason}`;
+        ? spyCard({
+            title: 'PEMBELIAN LIMIT',
+            badge: `+${formatNumber(qty)} LIMIT`,
+            sections: [
+              {
+                lines: [
+                  `• Biaya: *${formatNumber(cost)} Points*`,
+                  `• Sisa Limit: *${formatNumber(res.user?.limitRemaining ?? user.limitRemaining + qty)}*`,
+                  `• Sisa Dompet: *${formatNumber(res.user?.points ?? user.points - cost)} Points*`,
+                ],
+              },
+            ],
+            footer: `Ketik ${prefix}limit untuk memantau kuota kapan saja.`,
+          })
+        : spyCard({
+            title: 'SALDO TIDAK MENCUKUPI',
+            badge: `${prefix}buy limit`,
+            sections: [
+              {
+                lines: [
+                  `• Kendala: ${res.reason ?? 'Saldo Points tidak cukup.'}`,
+                  `• Dibutuhkan: *${formatNumber(cost)} Points*`,
+                  `• Dompetmu: *${formatNumber(user.points)} Points*`,
+                ],
+              },
+            ],
+            footer: `Kumpulkan Points melalui ${prefix}daily atau ${prefix}mine.`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
-    if (itemId === 'premium') {
-      const cost = 5000 * qty;
-      const expires = new Date(Date.now() + 30 * qty * 86_400_000).toISOString();
-      const tier: VipTier = qty >= 2 ? 'ULTIMATE' : 'PRO';
+    if (itemId === 'premium' || itemId === 'pro' || itemId === 'ultimate' || itemId === 'max') {
+      const tier: VipTier =
+        itemId === 'ultimate' || itemId === 'max' || (itemId === 'premium' && qty >= 2)
+          ? 'ULTIMATE'
+          : 'PRO';
+      const months = itemId === 'ultimate' || itemId === 'max' || itemId === 'pro' ? qty : itemId === 'premium' && qty >= 2 ? 1 : qty;
+      const unitCost = tier === 'ULTIMATE' ? 10000 : 5000;
+      const cost = unitCost * months;
+      const days = 30 * months;
+      const expires = new Date(Date.now() + days * 86_400_000).toISOString();
       const res = await store.atomicPurchase({
         phone: user.phone,
         cost,
         premiumPatch: { premium: true, vipTier: tier, premiumExpiredAt: expires },
       });
       const msg = res.ok
-        ? `⭐ Selamat! Paket *${tier}* aktif selama *${30 * qty} hari* (bisa buat >3 bot di Web Studio)!`
-        : `❌ ${res.reason}`;
+        ? spyCard({
+            title: `UPGRADE PAKET ${tier}`,
+            badge: `${days} HARI`,
+            sections: [
+              {
+                lines: [
+                  `• Paket Aktif: *${tier}* (Multiplier *${getVipMultiplier(tier)}x*)`,
+                  `• Masa Aktif: *${days} hari* s.d. ${formatWibTime(expires, 'datetime')}`,
+                  `• Kuota Studio: Hingga *${ctx.env.PREMIUM_MAX_BOTS_PER_USER} bot*`,
+                ],
+              },
+            ],
+            footer: `Coba fitur eksklusif lewat ${prefix}vipdaily atau ${prefix}vipshop.`,
+          })
+        : spyCard({
+            title: 'UPGRADE MEMBUTUHKAN POINTS',
+            badge: tier,
+            sections: [
+              {
+                lines: [
+                  `• Kendala: ${res.reason ?? 'Saldo Points belum mencukupi.'}`,
+                  `• Biaya ${tier}: *${formatNumber(cost)} Points*`,
+                  `• Saldo Kamu: *${formatNumber(user.points)} Points*`,
+                ],
+              },
+            ],
+            footer: `Kumpulkan Points lewat ${prefix}daily, ${prefix}mine, atau tarik ATM (${prefix}withdraw all).`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
     const item = SHOP_ITEMS.find((i) => i.id === itemId);
     if (!item) {
-      const msg = `❌ Item "${itemId}" tidak ada di *${prefix}shop*.`;
+      const msg = spyUsageError({
+        command: 'buy',
+        prefix,
+        reason: `Item "${itemId}" tidak tersedia di katalog toko.`,
+        usage: `${prefix}buy <item_id> [jumlah]`,
+        examples: [`${prefix}buy pickaxe 1`, `${prefix}shop`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -256,8 +538,33 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       item: { itemCode: item.id, quantity: qty },
     });
     const msg = res.ok
-      ? `✅ Berhasil membeli *${qty}x ${item.name}* seharga *${cost} Points*.`
-      : `❌ ${res.reason}`;
+      ? spyCard({
+          title: 'PEMBELIAN TOKO SELESAI',
+          badge: `${qty}x ${item.name}`,
+          sections: [
+            {
+              lines: [
+                `• Item: *${qty}x ${item.name}*`,
+                `• Total Bayar: *${formatNumber(cost)} Points*`,
+                `• Sisa Dompet: *${formatNumber(res.user?.points ?? user.points - cost)} Points*`,
+              ],
+            },
+          ],
+          footer: `Cek inventaris kamu dengan ${prefix}inventory.`,
+        })
+      : spyCard({
+          title: 'TRANSAKSI TOKO TERTAHAN',
+          badge: item.id,
+          sections: [
+            {
+              lines: [
+                `• Kendala: ${res.reason ?? 'Saldo Points tidak mencukupi.'}`,
+                `• Harga Total: *${formatNumber(cost)} Points*`,
+              ],
+            },
+          ],
+          footer: `Periksa saldo dengan ${prefix}balance atau lihat opsi lain di ${prefix}shop.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -267,15 +574,47 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const qty = Math.max(1, Number.parseInt(args[1] || '1', 10) || 1);
     const item = SHOP_ITEMS.find((i) => i.id === itemId);
     if (!item) {
-      const msg = `❌ Item "${itemId}" tidak terdaftar untuk dijual di *${prefix}shop*.`;
+      const msg = spyUsageError({
+        command: 'sell',
+        prefix,
+        reason: itemId
+          ? `Item "${itemId}" tidak terdaftar untuk dijual di ${prefix}shop.`
+          : 'Nama item yang ingin dijual belum dimasukkan.',
+        usage: `${prefix}sell <item_id> [jumlah]`,
+        examples: [`${prefix}sell iron_ore 2`, `${prefix}sell diamond 1`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const earn = item.sellPrice * qty;
     const res = await store.atomicSellItem(user.phone, itemId, qty, earn);
     const msg = res.ok
-      ? `💰 Berhasil menjual *${qty}x ${item.name}* senilai *+${earn} Points*.`
-      : `❌ ${res.reason}`;
+      ? spyCard({
+          title: 'PENJUALAN ITEM',
+          badge: `+${formatNumber(earn)} PTS`,
+          sections: [
+            {
+              lines: [
+                `• Item Dijual: *${qty}x ${item.name}*`,
+                `• Hasil Penjualan: *+${formatNumber(earn)} Points*`,
+                `• Dompet Baru: *${formatNumber(res.user?.points ?? user.points + earn)} Points*`,
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}inventory untuk mengecek sisa barang di tas.`,
+        })
+      : spyCard({
+          title: 'PENJUALAN TIDAK DIPROSES',
+          badge: item.id,
+          sections: [
+            {
+              lines: [
+                `• Kendala: ${res.reason ?? 'Jumlah item di inventaris tidak mencukupi.'}`,
+              ],
+            },
+          ],
+          footer: `Pastikan stok tersedia melalui ${prefix}inventory.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -283,24 +622,49 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
   if (name === 'redeem') {
     const code = args[0]?.trim();
     if (!code) {
-      const msg = `Gunakan: *${prefix}redeem <kode_promo>* (contoh: *${prefix}redeem SPYLAUNCH2026*)`;
+      const msg = spyUsageError({
+        command: 'redeem',
+        prefix,
+        reason: 'Kode voucher promo yang ingin ditukar belum dimasukkan.',
+        usage: `${prefix}redeem <kode_promo>`,
+        examples: [`${prefix}redeem SPYLAUNCH2026`, `${prefix}shop`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const res = await store.redeemCode(user.phone, code);
     if (!res.ok) {
-      const msg = `❌ Gagal redeem: ${res.reason}`;
+      const msg = spyCard({
+        title: 'KLAIM VOUCHER DITOLAK',
+        badge: code.toUpperCase(),
+        sections: [
+          {
+            lines: [
+              `• Kode: \`${code.toUpperCase()}\``,
+              `• Alasan: ${res.reason ?? 'Kode tidak valid atau kuota klaim habis.'}`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}daily untuk mengklaim bonus harian alternatif.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = [
-      `🎉 *Redeem Kode ${code.toUpperCase()} Berhasil!*`,
-      `• +${res.rewardPoints} Points`,
-      `• +${res.rewardLimit} Limit`,
-      res.rewardPremiumDays ? `• +${res.rewardPremiumDays} Hari Premium ⭐` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const msg = spyCard({
+      title: 'KODE REDEEM DIKLAIM',
+      badge: code.toUpperCase(),
+      sections: [
+        {
+          lines: [
+            `• Kode Voucher: \`${code.toUpperCase()}\``,
+            `• Points: *+${formatNumber(res.rewardPoints ?? 0)} Points*`,
+            `• Limit: *+${formatNumber(res.rewardLimit ?? 0)} Limit*`,
+            res.rewardPremiumDays ? `• Bonus VIP: *+${res.rewardPremiumDays} Hari PRO*` : null,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}profile untuk melihat pembaruan dompet & status akun.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -309,14 +673,49 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const target = (args[0] || '').replace(/\D/g, '');
     const amount = Number.parseInt(args[1] || '0', 10);
     if (!target || !Number.isFinite(amount) || amount <= 0) {
-      const msg = `Gunakan: *${prefix}transfer <nomor_wa> <jumlah>*`;
+      const msg = spyUsageError({
+        command: 'transfer',
+        prefix,
+        reason: 'Nomor tujuan atau nominal Points positif belum lengkap.',
+        usage: `${prefix}transfer <nomor_wa> <jumlah>`,
+        examples: [
+          `${prefix}transfer 6281234567890 250`,
+          `${prefix}transfer 6285711223344 1000`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const res = await store.transferPoints(user.phone, target, amount);
     const msg = res.ok
-      ? `✅ Transfer *${amount} Points* ke *${target}* berhasil! Sisa Points: ${res.from?.points}.`
-      : `❌ Transfer gagal: ${res.reason}`;
+      ? spyCard({
+          title: 'TRANSFER POINTS SELESAI',
+          badge: `${formatNumber(amount)} PTS`,
+          sections: [
+            {
+              lines: [
+                `• Penerima: \`${maskPhone(target)}\``,
+                `• Nominal: *${formatNumber(amount)} Points*`,
+                `• Sisa Dompet: *${formatNumber(res.from?.points ?? Math.max(0, user.points - amount))} Points*`,
+                `• Waktu: ${formatWibTime()}`,
+              ],
+            },
+          ],
+          footer: `Transaksi dicatat secara atomik pada buku besar ekonomi.`,
+        })
+      : spyCard({
+          title: 'TRANSFER TIDAK DIPROSES',
+          badge: `${formatNumber(amount)} PTS`,
+          sections: [
+            {
+              lines: [
+                `• Alasan: ${res.reason ?? 'Saldo dompet tidak mencukupi.'}`,
+                `• Dompet Kamu: *${formatNumber(user.points)} Points*`,
+              ],
+            },
+          ],
+          footer: `Tarik tabungan dengan ${prefix}withdraw jika Points berada di ATM.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -326,15 +725,30 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const top = [...all]
       .sort((a, b) => b.points + b.bankBalance - (a.points + a.bankBalance))
       .slice(0, 10);
-    const title = name === 'toplocal' ? 'TOP LOCAL AKTIF' : 'GLOBAL LEADERBOARD';
-    const lines = [
-      `╭───「 ${title} 」`,
-      ...top.map(
-        (u, idx) =>
-          `│ ${idx + 1}. ${u.pushName} [${u.vipTier}] — ${(u.points + u.bankBalance).toLocaleString('id-ID')} pts (Lv.${u.level})`,
-      ),
-      `╰────────────────────`,
-    ].join('\n');
+    const title = name === 'toplocal' ? 'TOP LOKAL AKTIF' : 'GLOBAL LEADERBOARD';
+    if (top.length === 0) {
+      const msg = spyEmptyList({
+        title,
+        description: 'Belum ada pemain yang tercatat pada papan peringkat publik saat ini.',
+        nextCommand: `${prefix}daily`,
+        footer: `Mulai kumpulkan Points dengan ${prefix}daily dan ${prefix}mine.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const lines = spyCard({
+      title,
+      badge: `TOP ${top.length}`,
+      sections: [
+        {
+          lines: top.map(
+            (u, idx) =>
+              `${idx + 1}. *${u.pushName}* [${u.vipTier}] — *${formatNumber(u.points + u.bankBalance)} pts* (Lv.${u.level})`,
+          ),
+        },
+      ],
+      footer: `Ketik ${prefix}hidetop on jika ingin menyembunyikan namamu dari peringkat.`,
+    });
     await adapter.sendText(senderPhone, lines);
     return `${title} dikirim`;
   }
@@ -343,20 +757,40 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const flag = rawArgs.trim().toLowerCase();
     const next = flag === 'off' ? false : flag === 'on' ? true : !user.hideLeaderboard;
     await store.updateUser(user.phone, { hideLeaderboard: next });
-    const msg = `🔒 Privasi Leaderboard: *${next ? 'TERSEMBUNYI' : 'TERLIHAT'}*.`;
+    const msg = spyCard({
+      title: 'PRIVASI LEADERBOARD',
+      badge: next ? 'TERSEMBUNYI' : 'PUBLIK',
+      sections: [
+        {
+          lines: [
+            `• Visibilitas Akun: *${next ? 'Disembunyikan dari Peringkat' : 'Ditampilkan di Peringkat'}*`,
+          ],
+        },
+      ],
+      footer: `Ubah kembali dengan ${prefix}hidetop ${next ? 'off' : 'on'}.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'balance' || name === 'atm') {
     const { energy, maxEnergy } = computeRegeneratedEnergy(user);
-    const msg = [
-      `💳 *Dompet & ATM ${user.pushName} [${user.vipTier}]*`,
-      `• Dompet: ${user.points.toLocaleString('id-ID')} Points`,
-      `• Bank ATM: ${user.bankBalance.toLocaleString('id-ID')} Points`,
-      `• Total Kekayaan: ${(user.points + user.bankBalance).toLocaleString('id-ID')} Points`,
-      `• Energy RPG: ⚡ ${energy}/${maxEnergy}`,
-    ].join('\n');
+    const msg = spyCard({
+      title: 'DOMPET & BANK ATM',
+      badge: user.vipTier,
+      sections: [
+        {
+          lines: [
+            `• Pemilik: *${user.pushName}*`,
+            `• Wallet Tunai: Rp ${formatNumber(user.points)}`,
+            `• Tabungan ATM: Rp ${formatNumber(user.bankBalance)}`,
+            `• Total Aset: *Rp ${formatNumber(user.points + user.bankBalance)}*`,
+            `• Energy: \`${progressBar(energy, maxEnergy, 10)}\` (${energy}/${maxEnergy})`,
+          ],
+        },
+      ],
+      footer: `Gunakan ${prefix}deposit all untuk menyimpan aman ke Bank ATM.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -367,7 +801,15 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const raw = (args[0] || '').toLowerCase();
     const amount = raw === 'all' ? maxAmt : Number.parseInt(raw, 10);
     if (!Number.isFinite(amount) || amount <= 0) {
-      const msg = `❌ Jumlah tidak valid. Gunakan angka positif atau *all*.`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: isDep
+          ? 'Nominal setoran harus angka positif atau kata "all" (pastikan saldo dompet > 0).'
+          : 'Nominal penarikan harus angka positif atau kata "all" (pastikan saldo ATM > 0).',
+        usage: `${prefix}${name} <jumlah|all>`,
+        examples: [`${prefix}${name} 500`, `${prefix}${name} all`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -375,8 +817,26 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       ? await store.depositPoints(user.phone, amount)
       : await store.withdrawPoints(user.phone, amount);
     const msg = res.ok
-      ? `🏦 ${isDep ? 'Setoran' : 'Penarikan'} *${amount.toLocaleString('id-ID')} Points* berhasil! Dompet: ${res.user?.points} | ATM: ${res.user?.bankBalance}.`
-      : `❌ Gagal: ${res.reason}`;
+      ? spyCard({
+          title: isDep ? 'SETORAN ATM' : 'PENARIKAN ATM',
+          badge: `${formatNumber(amount)} PTS`,
+          sections: [
+            {
+              lines: [
+                `• Nominal: *${formatNumber(amount)} Points*`,
+                `• Dompet Baru: *${formatNumber(res.user?.points ?? 0)} Points*`,
+                `• Tabungan ATM: *${formatNumber(res.user?.bankBalance ?? 0)} Points*`,
+              ],
+            },
+          ],
+          footer: `Saldo ATM terlindungi dari taruhan atau duel mendadak.`,
+        })
+      : spyCard({
+          title: isDep ? 'SETORAN TERTAHAN' : 'PENARIKAN TERTAHAN',
+          badge: 'SALDO',
+          sections: [{ lines: [`• Alasan: ${res.reason ?? 'Saldo tidak cukup untuk transaksi ini.'}`] }],
+          footer: `Cek rincian asetmu lewat ${prefix}balance.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -385,14 +845,26 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const items = await store.getUserInventory(user.phone);
     const fallbackEntries =
       items.length > 0
-        ? items.map((i) => `• ${i.itemCode} [${i.rarity}]: ${i.quantity}x`)
+        ? items.map((i) => `• \`${i.itemCode}\` [${i.rarity}]: *${formatNumber(i.quantity)}x*`)
         : Object.entries(user.inventory)
             .filter(([, q]) => q > 0)
-            .map(([k, v]) => `• ${k}: ${v}x`);
-    const msg =
-      fallbackEntries.length === 0
-        ? `🎒 Tas kamu kosong. Kunjungi *${prefix}shop* untuk membeli perlengkapan!`
-        : [`🎒 *Inventaris ${user.pushName}*`, ...fallbackEntries].join('\n');
+            .map(([k, v]) => `• \`${k}\`: *${formatNumber(v)}x*`);
+    if (fallbackEntries.length === 0) {
+      const msg = spyEmptyList({
+        title: `INVENTARIS ${user.pushName.toUpperCase()}`,
+        description: 'Tas penyimpananmu saat ini masih belum memiliki item perlengkapan maupun hasil tambang.',
+        nextCommand: `${prefix}shop`,
+        footer: `Beli pickaxe di ${prefix}shop atau tambang item lewat ${prefix}mine.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'INVENTARIS PEMAIN',
+      badge: `${formatNumber(fallbackEntries.length)} JENIS`,
+      sections: [{ lines: fallbackEntries }],
+      footer: `Jual hasil tambang kapan saja lewat ${prefix}sell <item_id> [jumlah].`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -438,7 +910,13 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       const qty = Math.max(1, Number.parseInt(args[2] || '1', 10) || 1);
       const tokenPrice = ticker === 'SPY' ? 100 : market[ticker] ? Math.max(100, Math.round(market[ticker]!.price / 100)) : 0;
       if (!tokenPrice) {
-        const msg = `❌ Ticker kripto "${ticker}" tidak didukung.`;
+        const msg = spyUsageError({
+          command: 'crypto',
+          prefix,
+          reason: `Ticker aset kripto "${ticker}" tidak didukung (${Object.keys(market).join(', ')}).`,
+          usage: `${prefix}crypto <buy|sell> <TICKER> [jumlah]`,
+          examples: [`${prefix}crypto buy BTC 1`, `${prefix}crypto sell SPY 2`],
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -450,15 +928,49 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
           item: { itemCode, quantity: qty, rarity: 'RARE' },
         });
         const msg = res.ok
-          ? `📈 Paper-buy *${qty} ${ticker}* berhasil (${tokenPrice * qty} Points)!`
-          : `❌ ${res.reason}`;
+          ? spyCard({
+              title: 'SIMULASI BELI KRIPTO',
+              badge: `${qty} ${ticker}`,
+              sections: [
+                {
+                  lines: [
+                    `• Aset Dibeli: *${qty} ${ticker}*`,
+                    `• Nilai Beli: *${formatNumber(tokenPrice * qty)} Points*`,
+                  ],
+                },
+              ],
+              footer: `Pantau kepemilikan lewat ${prefix}inventory.`,
+            })
+          : spyCard({
+              title: 'ORDER BELI DITOLAK',
+              badge: ticker,
+              sections: [{ lines: [`• Kendala: ${res.reason ?? 'Saldo Points tidak mencukupi.'}`] }],
+              footer: `Periksa dompetmu lewat ${prefix}balance.`,
+            });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
       const res = await store.atomicSellItem(user.phone, itemCode, qty, tokenPrice * qty);
       const msg = res.ok
-        ? `📉 Paper-sell *${qty} ${ticker}* berhasil (+${tokenPrice * qty} Points)!`
-        : `❌ ${res.reason}`;
+        ? spyCard({
+            title: 'SIMULASI JUAL KRIPTO',
+            badge: `+${formatNumber(tokenPrice * qty)} PTS`,
+            sections: [
+              {
+                lines: [
+                  `• Aset Dijual: *${qty} ${ticker}*`,
+                  `• Hasil Masuk: *+${formatNumber(tokenPrice * qty)} Points*`,
+                ],
+              },
+            ],
+            footer: `Ketik ${prefix}crypto untuk melihat harga pasar terkini.`,
+          })
+        : spyCard({
+            title: 'ORDER JUAL DITOLAK',
+            badge: ticker,
+            sections: [{ lines: [`• Kendala: ${res.reason ?? 'Jumlah aset di tas tidak cukup.'}`] }],
+            footer: `Cek portofolio kripto dengan ${prefix}inventory.`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -466,16 +978,34 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const ticker = (args[0] || '').toUpperCase();
     if (ticker && market[ticker]) {
       const c = market[ticker]!;
-      const msg = `📈 *${c.name} (${ticker})*\n• Harga: $${c.price.toLocaleString('en-US')}\n• Perubahan 24h: ${c.change24h}\n_(Paper trade: *${prefix}crypto buy ${ticker} 1*)_`;
+      const msg = spyCard({
+        title: `${c.name.toUpperCase()} (${ticker})`,
+        badge: c.change24h,
+        sections: [
+          {
+            lines: [
+              `• Harga Pasar: *$${c.price.toLocaleString('en-US')} USD*`,
+              `• Perubahan 24 Jam: *${c.change24h}*`,
+            ],
+          },
+        ],
+        footer: `Paper trade cepat: ${prefix}crypto buy ${ticker} 1`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = [
-      `📊 *Pantauan Pasar Crypto (${live.ok ? 'CoinGecko Live' : 'SPY Index'})*`,
-      ...Object.entries(market).map(
-        ([k, v]) => `• ${k}: $${v.price.toLocaleString('en-US')} (${v.change24h})`,
-      ),
-    ].join('\n');
+    const msg = spyCard({
+      title: 'PANTAUAN PASAR KRIPTO',
+      badge: live.ok ? 'COINGECKO LIVE' : 'SPY INDEX',
+      sections: [
+        {
+          lines: Object.entries(market).map(
+            ([k, v]) => `• *${k}*: $${v.price.toLocaleString('en-US')} (${v.change24h})`,
+          ),
+        },
+      ],
+      footer: `Beli aset kertas lewat ${prefix}crypto buy BTC 1.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -493,11 +1023,37 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       item: { itemCode: outcome.itemCode, quantity: 1, rarity: outcome.rarity },
     });
     if (!res.ok) {
-      const msg = '❌ Butuh 200 Points untuk memutar Gacha!';
+      const msg = spyCard({
+        title: 'SALDO GACHA TIDAK CUKUP',
+        badge: '200 PTS',
+        sections: [
+          {
+            lines: [
+              '• Biaya Putar Gacha: *200 Points*',
+              `• Saldo Dompetmu: *${formatNumber(user.points)} Points*`,
+            ],
+          },
+        ],
+        footer: `Klaim bonus lewat ${prefix}daily atau bekerja di ${prefix}work.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = `🎰 *GACHA [${outcome.rarity}]!*\nTaruhan 200 Points → Menang *+${rewardPts} Points*, *+${expGain} EXP*, & item *${outcome.itemCode}*!`;
+    const msg = spyCard({
+      title: 'UNDIAN GACHA',
+      badge: outcome.rarity,
+      sections: [
+        {
+          lines: [
+            '• Taruhan: *200 Points*',
+            `• Hadiah Points: *+${formatNumber(rewardPts)} Points*`,
+            `• Hadiah EXP: *+${formatNumber(expGain)} EXP*`,
+            `• Drop Item: \`${outcome.itemCode}\``,
+          ],
+        },
+      ],
+      footer: `Putar lagi dengan ${prefix}gacha atau jual item lewat ${prefix}sell.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -509,14 +1065,34 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       const pType = (args[1] || 'cat').toLowerCase();
       const spec = PET_CATALOG.find((p) => p.type === pType);
       if (!spec) {
-        const msg = `🐾 Jenis pet: ${PET_CATALOG.map((p) => `${p.type} (${p.cost} pts)`).join(', ')}`;
+        const msg = spyUsageError({
+          command: 'pet',
+          prefix,
+          reason: `Jenis pet "${pType}" belum tersedia (${PET_CATALOG.map((p) => p.type).join(', ')}).`,
+          usage: `${prefix}pet buy <cat|fox|phoenix|dragon> [nama]`,
+          examples: [`${prefix}pet buy cat Momo`, `${prefix}pet buy fox Rubahku`],
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
       const purchase = await store.atomicPurchase({ phone: user.phone, cost: spec.cost });
       if (!purchase.ok) {
-        await adapter.sendText(senderPhone, `❌ ${purchase.reason}`);
-        return purchase.reason ?? 'Saldo tidak cukup';
+        const errCard = spyCard({
+          title: 'ADOPSI PET TERTAHAN',
+          badge: spec.type.toUpperCase(),
+          sections: [
+            {
+              lines: [
+                `• Kendala: ${purchase.reason ?? 'Saldo Points tidak mencukupi.'}`,
+                `• Biaya Adopsi: *${formatNumber(spec.cost)} Points*`,
+                `• Dompetmu: *${formatNumber(user.points)} Points*`,
+              ],
+            },
+          ],
+          footer: `Kumpulkan Points lewat ${prefix}mine atau ${prefix}daily.`,
+        });
+        await adapter.sendText(senderPhone, errCard);
+        return errCard;
       }
       const petName = args.slice(2).join(' ') || spec.label;
       const saved = await store.upsertUserPet({
@@ -526,14 +1102,32 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
         bonusType: spec.bonusType,
         expDelta: 0,
       });
-      const msg = `🐾 Selamat! Kamu mengadopsi *${saved.name}* (${spec.label}) dengan pasif *${saved.bonusType}*!`;
+      const msg = spyCard({
+        title: 'ADOPSI PET SELESAI',
+        badge: spec.label,
+        sections: [
+          {
+            lines: [
+              `• Nama Peliharaan: *${saved.name}*`,
+              `• Efek Pasif: *${saved.bonusType}*`,
+              `• Biaya: *${formatNumber(spec.cost)} Points*`,
+            ],
+          },
+        ],
+        footer: `Beri makan peliharaanmu dengan ${prefix}pet feed.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
     if (sub === 'feed' || sub === 'train') {
       if (!existingPet) {
-        const msg = `🐾 Kamu belum punya pet! Adopsi lewat *${prefix}pet buy cat <nama>*`;
+        const msg = spyEmptyList({
+          title: 'PELIHARAAN RPG',
+          description: 'Kamu belum memiliki pet aktif untuk dirawat atau dilatih.',
+          nextCommand: `${prefix}pet buy cat Neko`,
+          footer: `Lihat katalog pet terlebih dahulu lewat ${prefix}pet.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -544,14 +1138,51 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
         bonusType: existingPet.bonusType,
         expDelta: sub === 'train' ? 35 : 20,
       });
-      const msg = `🐾 *${updated.name}* ${sub === 'train' ? 'selesai berlatih' : 'diberi makan'}! Level *${updated.level}* (EXP: ${updated.exp}).`;
+      const msg = spyCard({
+        title: sub === 'train' ? 'PET SELESAI BERLATIH' : 'PET DIBERI MAKAN',
+        badge: `LV ${updated.level}`,
+        sections: [
+          {
+            lines: [
+              `• Pet: *${updated.name}* (${updated.petType})`,
+              `• Level: *Lv.${updated.level}* (EXP: *${formatNumber(updated.exp)}*)`,
+              `• Bonus Aktif: *${updated.bonusType}*`,
+            ],
+          },
+        ],
+        footer: `Pet otomatis menambah +15% perolehan aksi ${prefix}mine & ${prefix}work.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
     const msg = existingPet
-      ? `🐾 *Pet Kamu: ${existingPet.name}* (${existingPet.petType})\n• Level: ${existingPet.level} (EXP: ${existingPet.exp})\n• Pasif Bonus: ${existingPet.bonusType}\n_(Ketik *${prefix}pet feed* / *${prefix}pet train*)_`
-      : `🐾 *Katalog Pet SPY*\n${PET_CATALOG.map((p) => `• ${p.type} — ${p.cost} Points (${p.bonusType})`).join('\n')}\nAdopsi: *${prefix}pet buy <tipe> <nama>*`;
+      ? spyCard({
+          title: `PET AKTIF • ${existingPet.name.toUpperCase()}`,
+          badge: `LV ${existingPet.level}`,
+          sections: [
+            {
+              lines: [
+                `• Spesies: *${existingPet.petType}*`,
+                `• EXP: *${formatNumber(existingPet.exp)}*`,
+                `• Efek Pasif: *${existingPet.bonusType}*`,
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}pet feed atau ${prefix}pet train untuk menaikkan level.`,
+        })
+      : spyCard({
+          title: 'KATALOG PET SPY',
+          badge: '4 SPESIES',
+          sections: [
+            {
+              lines: PET_CATALOG.map(
+                (p) => `• \`${p.type}\` — *${formatNumber(p.cost)} Pts* (${p.bonusType})`,
+              ),
+            },
+          ],
+          footer: `Adopsi sekarang dengan ${prefix}pet buy <jenis> <nama>.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -561,28 +1192,84 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     if (sub === 'create') {
       const [rawTag = '', rawName = ''] = rawArgs.replace(/^create\s*/i, '').split('|', 2);
       if (!rawTag.trim() || !rawName.trim()) {
-        const msg = `Gunakan: *${prefix}guild create <TAG>|<Nama Guild>*`;
+        const msg = spyUsageError({
+          command: 'guild',
+          prefix,
+          reason: 'Tag singkat atau nama Guild baru belum lengkap dengan pemisah "|".',
+          usage: `${prefix}guild create <TAG>|<Nama Guild>`,
+          examples: [
+            `${prefix}guild create SPY|Shadow Alliance`,
+            `${prefix}guild create DEV|TypeScript Knights`,
+          ],
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
       const res = await store.createGuild(user.phone, rawName, rawTag);
       const msg = res.ok
-        ? `🏰 Guild *[${res.guild?.tag}] ${res.guild?.name}* berhasil didirikan!`
-        : `❌ ${res.reason}`;
+        ? spyCard({
+            title: 'GUILD DIDIRIKAN',
+            badge: res.guild?.tag ?? rawTag.toUpperCase(),
+            sections: [
+              {
+                lines: [
+                  `• Nama Guild: *${res.guild?.name ?? rawName.trim()}*`,
+                  `• Tag: *[${res.guild?.tag ?? rawTag.trim().toUpperCase()}]*`,
+                  `• Ketua: *${user.pushName}*`,
+                ],
+              },
+            ],
+            footer: `Ajak pemain lain bergabung dengan ${prefix}guild join ${res.guild?.tag ?? rawTag.trim().toUpperCase()}.`,
+          })
+        : spyCard({
+            title: 'PENDIRIAN GUILD DITOLAK',
+            badge: 'GUILD',
+            sections: [{ lines: [`• Kendala: ${res.reason ?? 'Tag atau kuota tidak memenuhi syarat.'}`] }],
+            footer: `Ketik ${prefix}guild untuk melihat daftar guild aktif.`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (sub === 'join') {
       const res = await store.joinGuild(user.phone, args.slice(1).join(' '));
       const msg = res.ok
-        ? `🏰 Kamu bergabung ke Guild *[${res.guild?.tag}] ${res.guild?.name}*!`
-        : `❌ ${res.reason}`;
+        ? spyCard({
+            title: 'BERGABUNG KE GUILD',
+            badge: res.guild?.tag ?? 'GUILD',
+            sections: [
+              {
+                lines: [
+                  `• Nama Guild: *[${res.guild?.tag}] ${res.guild?.name}*`,
+                  `• Anggota Baru: *${user.pushName}*`,
+                ],
+              },
+            ],
+            footer: `Sumbang kas guild lewat ${prefix}guild deposit 500.`,
+          })
+        : spyCard({
+            title: 'TIDAK DAPAT BERGABUNG',
+            badge: 'GUILD',
+            sections: [{ lines: [`• Kendala: ${res.reason ?? 'Guild tidak ditemukan.'}`] }],
+            footer: `Lihat daftar guild tersedia melalui ${prefix}guild.`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (sub === 'leave') {
       const res = await store.leaveGuild(user.phone);
-      const msg = res.ok ? '🏰 Kamu keluar dari Guild.' : `❌ ${res.reason}`;
+      const msg = res.ok
+        ? spyCard({
+            title: 'KELUAR DARI GUILD',
+            badge: 'SOLO',
+            sections: [{ lines: ['Kamu resmi keluar dari keanggotaan Guild sebelumnya.'] }],
+            footer: `Cari guild baru atau bangun sendiri via ${prefix}guild create.`,
+          })
+        : spyCard({
+            title: 'AKSI GUILD DITOLAK',
+            badge: 'GUILD',
+            sections: [{ lines: [`• Kendala: ${res.reason ?? 'Kamu belum bergabung ke guild mana pun.'}`] }],
+            footer: `Ketik ${prefix}guild untuk melihat status guild.`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -590,25 +1277,85 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       const amt = Number.parseInt(args[1] || '0', 10);
       const res = await store.depositGuildTreasury(user.phone, amt);
       const msg = res.ok
-        ? `💰 Donasi *${amt} Points* ke kas Guild *[${res.guildTag}]* sukses! Total kas: ${res.treasury}.`
-        : `❌ ${res.reason}`;
+        ? spyCard({
+            title: 'DONASI KAS GUILD',
+            badge: res.guildTag ?? 'TREASURY',
+            sections: [
+              {
+                lines: [
+                  `• Nominal: *+${formatNumber(amt)} Points*`,
+                  `• Total Kas *[${res.guildTag}]*: *${formatNumber(res.treasury ?? 0)} Points*`,
+                ],
+              },
+            ],
+            footer: `Cek peringkat & info guild melalui ${prefix}guild.`,
+          })
+        : spyCard({
+            title: 'DONASI GUILD TERTAHAN',
+            badge: 'TREASURY',
+            sections: [{ lines: [`• Kendala: ${res.reason ?? 'Pastikan nominal positif & kamu bergabung dalam guild.'}`] }],
+            footer: `Contoh valid: ${prefix}guild deposit 500`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const guilds = await store.listGuilds();
     const myGuild = user.guildId ? await store.getGuildById(user.guildId) : null;
-    const msg = myGuild
-      ? `🏰 *Guild Kamu: [${myGuild.tag}] ${myGuild.name}*\n• Level: ${myGuild.level} | Kas: ${myGuild.treasury.toLocaleString('id-ID')} pts | Anggota: ${myGuild.memberCount}`
-      : guilds.length === 0
-        ? `🏰 Belum ada Guild. Buat sekarang: *${prefix}guild create SPY|Shadow Alliance*`
-        : `🏰 *Daftar Guild (${guilds.length}):*\n${guilds.slice(0, 8).map((g) => `• [${g.tag}] ${g.name} — Lv.${g.level} (${g.memberCount} anggota)`).join('\n')}`;
+    if (myGuild) {
+      const msg = spyCard({
+        title: `GUILD • ${myGuild.name.toUpperCase()}`,
+        badge: `[${myGuild.tag}]`,
+        sections: [
+          {
+            lines: [
+              `• Level Guild: *Lv.${myGuild.level}*`,
+              `• Kas Treasury: *${formatNumber(myGuild.treasury)} Points*`,
+              `• Jumlah Anggota: *${formatNumber(myGuild.memberCount)} pemain*`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}guild deposit 500 untuk memperkuat kas guild.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    if (guilds.length === 0) {
+      const msg = spyEmptyList({
+        title: 'DAFTAR GUILD',
+        description: 'Belum ada Guild aktif yang didirikan oleh pemain.',
+        nextCommand: `${prefix}guild create SPY|Shadow Alliance`,
+        footer: `Jadilah pendiri Guild pertama di server ini.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'DAFTAR GUILD AKTIF',
+      badge: `${formatNumber(guilds.length)} GUILD`,
+      sections: [
+        {
+          lines: guilds
+            .slice(0, 8)
+            .map(
+              (g) =>
+                `• *[${g.tag}] ${g.name}* — Lv.${g.level} (${formatNumber(g.memberCount)} anggota)`,
+            ),
+        },
+      ],
+      footer: `Gabung lewat ${prefix}guild join <TAG> atau buat baru lewat ${prefix}guild create.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'duel') {
     if (!ctx.duelService) {
-      const msg = '⚠️ Layanan Duel PvP sedang tidak aktif di runner ini.';
+      const msg = spyCard({
+        title: 'ARENA DUEL TIDAK AKTIF',
+        badge: 'OFFLINE',
+        sections: [{ lines: ['Layanan Duel PvP sedang tidak dimuat pada worker ini.'] }],
+        footer: `Coba aktivitas RPG lain seperti ${prefix}mine atau ${prefix}hunt.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -616,13 +1363,30 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     if (sub === 'accept') {
       const challenge = await ctx.duelService.consumeChallengeForTarget(senderPhone);
       if (!challenge) {
-        const msg = '⚔️ Tidak ada tantangan duel aktif untukmu (atau sudah expired 60 detik).';
+        const msg = spyEmptyList({
+          title: 'TANTANGAN DUEL',
+          description: 'Tidak ada tantangan duel masuk atau batas waktu 60 detik sudah habis.',
+          nextCommand: `${prefix}duel 62812xxxx901 100`,
+          footer: `Tantang pemain lain kapan saja dengan ${prefix}duel <nomor> <taruhan>.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
       const challenger = await store.getOrCreateUser(challenge.challengerPhone);
       if (challenger.points < challenge.wager || user.points < challenge.wager) {
-        const msg = '⚔️ Duel dibatalkan karena saldo salah satu pemain tidak cukup.';
+        const msg = spyCard({
+          title: 'DUEL DIBATALKAN',
+          badge: `${formatNumber(challenge.wager)} PTS`,
+          sections: [
+            {
+              lines: [
+                'Saldo salah satu petarung tidak lagi mencukupi taruhan.',
+                `• Taruhan: *${formatNumber(challenge.wager)} Points*`,
+              ],
+            },
+          ],
+          footer: `Pastikan saldo cukup di Dompet (bukan ATM) sebelum menerima duel.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -632,10 +1396,28 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
       const loserPhone = winnerPhone === challenger.phone ? user.phone : challenger.phone;
       const xfer = await store.transferPoints(loserPhone, winnerPhone, challenge.wager);
       if (!xfer.ok) {
-        await adapter.sendText(senderPhone, `⚔️ Duel gagal diselesaikan: ${xfer.reason}`);
-        return xfer.reason ?? 'Duel gagal';
+        const errCard = spyCard({
+          title: 'PENYELESAIAN DUEL TERTAHAN',
+          sections: [{ lines: [`• Alasan: ${xfer.reason ?? 'Mutasi hadiah tidak dapat diselesaikan.'}`] }],
+          footer: `Periksa saldo dengan ${prefix}balance.`,
+        });
+        await adapter.sendText(senderPhone, errCard);
+        return errCard;
       }
-      const resultMsg = `⚔️ *HASIL DUEL PvP!*\n• ${challenger.phone}: ${challengerScore} pts tempur\n• ${user.phone}: ${targetScore} pts tempur\n🏆 Pemenang: *${winnerPhone}* (+${challenge.wager} Points)!`;
+      const resultMsg = spyCard({
+        title: 'HASIL DUEL PVP',
+        badge: `+${formatNumber(challenge.wager)} PTS`,
+        sections: [
+          {
+            lines: [
+              `• ${maskPhone(challenger.phone)}: *${challengerScore} pts*`,
+              `• ${maskPhone(user.phone)}: *${targetScore} pts*`,
+              `• Pemenang: *${maskPhone(winnerPhone)}* (+${formatNumber(challenge.wager)} Points)`,
+            ],
+          },
+        ],
+        footer: `Tantang ulang melalui ${prefix}duel <nomor> <taruhan>.`,
+      });
       await adapter.sendText(senderPhone, resultMsg);
       await adapter.sendText(challenger.phone, resultMsg);
       return resultMsg;
@@ -644,8 +1426,22 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     if (sub === 'decline') {
       const challenge = await ctx.duelService.consumeChallengeForTarget(senderPhone);
       const msg = challenge
-        ? `🏳️ Kamu menolak tantangan duel dari ${challenge.challengerPhone}.`
-        : 'ℹ️ Tidak ada tantangan duel untuk ditolak.';
+        ? spyCard({
+            title: 'DUEL DITOLAK',
+            sections: [
+              {
+                lines: [
+                  `Tantangan taruhan *${formatNumber(challenge.wager)} Points* dari \`${maskPhone(challenge.challengerPhone)}\` telah ditolak.`,
+                ],
+              },
+            ],
+            footer: `Ketik ${prefix}duel <nomor> <taruhan> jika ingin membalas tantangan.`,
+          })
+        : spyEmptyList({
+            title: 'TANTANGAN DUEL',
+            description: 'Tidak ada tantangan duel aktif untuk ditolak.',
+            nextCommand: `${prefix}duel 62812xxxx901 100`,
+          });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -653,28 +1449,78 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     const target = (args[0] || '').replace(/\D/g, '');
     const wager = Math.max(50, Number.parseInt(args[1] || '100', 10) || 100);
     if (!target || target === senderPhone || user.points < wager) {
-      const msg = `⚔️ Gunakan: *${prefix}duel <nomor_lawan> <taruhan>* (min 50 pts, saldo kamu: ${user.points})`;
+      const msg = spyUsageError({
+        command: 'duel',
+        prefix,
+        reason:
+          user.points < wager
+            ? `Saldo dompet kamu (${formatNumber(user.points)} Points) kurang dari taruhan (${formatNumber(wager)} Points).`
+            : 'Nomor lawan belum valid atau menantang nomor sendiri.',
+        usage: `${prefix}duel <nomor_lawan> <taruhan_min_50>`,
+        examples: [
+          `${prefix}duel 6285711223344 100`,
+          `${prefix}duel accept`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     await ctx.duelService.createChallenge(senderPhone, target, wager);
     await adapter.sendText(
       target,
-      `⚔️ *Tantangan Duel PvP!*\n*${user.pushName}* (${senderPhone}) menantangmu bertaruh *${wager} Points*!\nBalas *${prefix}duel accept* atau *${prefix}duel decline* (60 detik).`,
+      spyCard({
+        title: 'TANTANGAN DUEL PVP',
+        badge: `${formatNumber(wager)} PTS`,
+        sections: [
+          {
+            lines: [
+              `• Penantang: *${user.pushName}* (\`${maskPhone(senderPhone)}\`)`,
+              `• Nilai Taruhan: *${formatNumber(wager)} Points*`,
+              '• Berlaku Selama: *60 detik*',
+            ],
+          },
+        ],
+        footer: `Balas ${prefix}duel accept untuk bertarung atau ${prefix}duel decline.`,
+      }),
     );
-    const msg = `⚔️ Tantangan duel (*${wager} Points*) dikirim ke *${target}*! Menunggu respon dalam 60 detik.`;
+    const msg = spyCard({
+      title: 'TANTANGAN DUEL DIKIRIM',
+      badge: `${formatNumber(wager)} PTS`,
+      sections: [
+        {
+          lines: [
+            `• Target Lawan: \`${maskPhone(target)}\``,
+            `• Taruhan: *${formatNumber(wager)} Points*`,
+            '• Status: Menunggu respon selama *60 detik*.',
+          ],
+        },
+      ],
+      footer: `Pemenang ditentukan otomatis berdasarkan skor level & keberuntungan.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'autofarm') {
     if (!isOwner && user.vipTier !== 'ULTIMATE') {
-      const msg = `👑 *${prefix}autofarm* hanya tersedia untuk tier *ULTIMATE*!`;
+      const msg = spyPaywall({
+        command: 'autofarm',
+        prefix,
+        requiredTier: 'ULTIMATE',
+        creditCost: 10000,
+        currentCredits: user.points,
+        perkHighlight: 'Penambangan pasif otomatis setiap 2 jam via BullMQ scheduler (+Points, +EXP, +Iron Ore).',
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (!ctx.setAutoFarm) {
-      const msg = '⚠️ Scheduler AutoFarm belum aktif.';
+      const msg = spyCard({
+        title: 'AUTOFARM TIDAK TERSEDIA',
+        badge: 'SCHEDULER',
+        sections: [{ lines: ['Layanan scheduler AutoFarm tidak terpasang pada runner ini.'] }],
+        footer: `Jalankan aktivitas manual lewat ${prefix}mine atau ${prefix}adventure.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -689,7 +1535,19 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
   const regen = computeRegeneratedEnergy(user);
   const energyCost = 10;
   if (regen.energy < energyCost) {
-    const msg = `⚡ Energy RPG tidak cukup (${regen.energy}/${regen.maxEnergy}). Tunggu regenerasi atau klaim *${prefix}daily*!`;
+    const msg = spyCard({
+      title: 'ENERGY RPG HABIS',
+      badge: `${regen.energy}/${regen.maxEnergy}`,
+      sections: [
+        {
+          lines: [
+            `• Energy: \`${progressBar(regen.energy, regen.maxEnergy, 10)}\``,
+            `• Dibutuhkan: *${energyCost} Energy* per aksi`,
+          ],
+        },
+      ],
+      footer: `Pulihkan penuh seketika dengan ${prefix}daily atau tunggu regenerasi alami (+1 / 2 menit).`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -735,14 +1593,37 @@ export async function handleRpgAndEconomyCommand(ctx: CommandExecutionContext): 
     expDelta: expGain,
     item: dropItem,
   });
+  const remainingEnergy = Math.max(0, regen.energy - energyCost);
   await store.updateUser(user.phone, {
-    energy: Math.max(0, regen.energy - energyCost),
+    energy: remainingEnergy,
     lastEnergyAt: regen.nowIso,
     ...(name === 'work' ? { lastWorkAt: regen.nowIso } : {}),
   });
 
-  const multTag = multiplier > 1 ? ` [${user.vipTier} ${multiplier}x]` : '';
-  const msg = `⚒️ Aksi *${prefix}${name}* selesai${multTag}! +*${totalEarned} Points*, +*${expGain} EXP*${dropItem ? ` (+1 ${dropItem.itemCode})` : ''} • ⚡ ${Math.max(0, regen.energy - energyCost)}/${regen.maxEnergy}`;
+  const actionTitleMap: Record<string, string> = {
+    work: 'BEKERJA',
+    mine: 'MENAMBANG',
+    fish: 'MEMANCING',
+    hunt: 'BERBURU',
+    adventure: 'PETUALANGAN',
+    dungeon: 'DUNGEON RAID',
+  };
+  const badge = multiplier > 1 ? `${user.vipTier} ${multiplier}x` : `${prefix}${name}`;
+  const msg = spyCard({
+    title: `RPG • ${actionTitleMap[name] ?? name.toUpperCase()}`,
+    badge,
+    sections: [
+      {
+        lines: [
+          `• Perolehan: *+${formatNumber(totalEarned)} Points* & *+${formatNumber(expGain)} EXP*`,
+          dropItem ? `• Item Didapat: *+1* \`${dropItem.itemCode}\` [${dropItem.rarity}]` : null,
+          pet ? `• Bonus Pet (${pet.name}): *+15% Points*` : null,
+          `• Energy: \`${progressBar(remainingEnergy, regen.maxEnergy, 10)}\` (${remainingEnergy}/${regen.maxEnergy})`,
+        ],
+      },
+    ],
+    footer: `Jual hasil di ${prefix}sell atau cek tas lewat ${prefix}inventory.`,
+  });
   await adapter.sendText(senderPhone, msg);
   return msg;
 }

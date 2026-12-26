@@ -20,5 +20,10 @@
     "db:seed": "node scripts/run-pnpm.mjs --filter @spy/bot-api db:seed",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "baileys@7.1.1": "patches/baileys@7.1.1.patch"
+    }
   }
 }

@@ -23,7 +23,7 @@ async function seed() {
 
   await store.addAutoRespon(
     'halo spy',
-    `Halo! Ketik *!menu* untuk melihat seluruh ${COMMAND_CATALOG.length} perintah SPY WA Bot.`,
+    `Halo! Ketik *{prefix}menu* untuk melihat seluruh ${COMMAND_CATALOG.length} perintah SPY WA Bot.`,
     'seed',
   );
 

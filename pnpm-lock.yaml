@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  baileys@7.1.1:
+    hash: d6a92a31d08f7be6d95d36152b1b6683a0978e18e7d62f0fb970745964a6c7b8
+    path: patches/baileys@7.1.1.patch
+
 importers:
 
   .: {}
@@ -22,9 +27,9 @@ importers:
       '@spy/shared':
         specifier: workspace:*
         version: link:../../packages/shared
-      '@whiskeysockets/baileys':
-        specifier: ^7.0.0
-        version: 7.0.0(sharp@0.33.5)
+      baileys:
+        specifier: ^7.1.1
+        version: 7.1.1(patch_hash=d6a92a31d08f7be6d95d36152b1b6683a0978e18e7d62f0fb970745964a6c7b8)(sharp@0.33.5)
       bullmq:
         specifier: ^5.45.0
         version: 5.81.6
@@ -2450,21 +2455,9 @@ packages:
   '@vitest/utils@3.2.7':
     resolution: {integrity: sha512-x6BDOd7dyo3PFLY3I9/HJ25X/6OurhGXk2/B9gOZNPF7XDVjeBK4k01lQE5uvDpbuheErh91qYuE1E2OEjK3Rw==}
 
-  '@whiskeysockets/baileys@7.0.0':
-    resolution: {integrity: sha512-Qk/xNFqThnHhoaJamfIfz68GGDs2xcO34fC6U/+puLR7z+3xQCOBVOI0SPQ+Kck2ulLO2kMyS3Z4ksilss2D0Q==}
+  '@whiskeysockets/baileys-core@0.6.0':
+    resolution: {integrity: sha512-vwbKQev3e6WhUSzpCvA8oe+t1+/BQ1apWtFFVQt31NJveorjv/Fi8e03bqhTFXxgivTeUb/rBunICxBmV4Z+OQ==}
     engines: {node: '>=20.0.0'}
-    peerDependencies:
-      audio-decode: ^2.1.3
-      jimp: ^1.6.1
-      link-preview-js: ^3.0.0
-      sharp: '*'
-    peerDependenciesMeta:
-      audio-decode:
-        optional: true
-      jimp:
-        optional: true
-      link-preview-js:
-        optional: true
 
   abstract-logging@2.0.1:
     resolution: {integrity: sha512-2BjRTZxTPvheOvGbBslFSYOUkr+SjPtOnrLP33f+VIWLzezQpZcqVg7ja3L4dBXmzzgwT+a029jRx5PCi3JuiA==}
@@ -2576,6 +2569,27 @@ packages:
 
   babel-dead-code-elimination@1.0.12:
     resolution: {integrity: sha512-GERT7L2TiYcYDtYk1IpD+ASAYXjKbLTDPhBtYj7X1NuRMDTMtAx9kyBenub1Ev41lo91OHCKdmP+egTDmfQ7Ig==}
+
+  baileys@7.1.1:
+    resolution: {integrity: sha512-oN/OY4A/n9Yd2LiGuOxZuI38pR8IRKmLTUY30vYclRZI/13Pf1PU6oerz/6wO7tg3ddNvEaYkFNgbF130/RKIQ==}
+    engines: {node: '>=20.0.0'}
+    peerDependencies:
+      audio-decode: ^2.1.3
+      better-sqlite3: ^11.0.0 || ^12.11.1
+      jimp: ^1.6.1
+      link-preview-js: ^3.0.0 || ^4.0.4
+      sharp: '*'
+    peerDependenciesMeta:
+      audio-decode:
+        optional: true
+      better-sqlite3:
+        optional: true
+      jimp:
+        optional: true
+      link-preview-js:
+        optional: true
+      sharp:
+        optional: true
 
   balanced-match@1.0.2:
     resolution: {integrity: sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==}
@@ -2820,9 +2834,6 @@ packages:
 
   csstype@3.2.4:
     resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
-
-  curve25519-js@0.0.4:
-    resolution: {integrity: sha512-axn2UMEnkhyDUPWOwVKBMVIzSQy2ejH2xRGy1wq81dqRwApXfIzfbE3hIX0ZRFBIihf/KDqK158DLwESu4AK1w==}
 
   d3-array@3.2.5:
     resolution: {integrity: sha512-Th8qGXoBalmWsstpkuhmBuTsBQIFqYOJtjlBvNVvBfJ8E3uYusBUwUR8HU20U0qKKQkgCvKyR1YjiozWadk5QA==}
@@ -3453,8 +3464,9 @@ packages:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
 
-  libsignal@6.0.0:
-    resolution: {integrity: sha512-d/5V3YFtDljbFMufz4ncyUYGYhJl+vzAe+c2EFFBQ6bz1h8Q3IOMEGXYMzlibU60I+e8GagMMpji18iez3P1hA==}
+  libsignal@7.0.0:
+    resolution: {integrity: sha512-AdRhIlLYwMGWog+p6bt1nbQ8eOVheyjSJXn8k0yOixq9sKHfBCg/FmMEqHe+5lvjM+IACYOtb3vJ57Fjnsb/lQ==}
+    engines: {node: '>=20.0.0'}
 
   light-my-request@6.8.1:
     resolution: {integrity: sha512-20biUK0HAIPG9BZOK3/4s8uVAkAoi1+qW55lciHZCR0puTWipBgyMPEUjqXDWLjsZeqfO6DGsuwW5eyfsTGtyg==}
@@ -3762,14 +3774,6 @@ packages:
     resolution: {integrity: sha512-R79ZZ/0wAxKGu3oYMlz8jy/kbhsNrS7SKZ7PxEHBgJ5+F2mtFW2fK2cOtBh1cHYkQsbzFV7I+EoRKe6Yt0oK7A==}
     engines: {node: '>=8'}
 
-  p-queue@9.3.5:
-    resolution: {integrity: sha512-Lki/zhXFVmDhesBUn/yHRLW9Bte7mE7xoFHzTR8sIomV7a2z+LxYAPkGvdfidNiu4fKSfjtawixxSHcZci5QcQ==}
-    engines: {node: '>=20'}
-
-  p-timeout@7.0.2:
-    resolution: {integrity: sha512-prbX4Z3YszrFNgH+MW5Zoeq3baXrMtP/MQnFeET90UB/GtGcGDQ5Usg9OCy6ETjTTntOw1SL2z9fMPUppN3Guw==}
-    engines: {node: '>=20'}
-
   p-try@2.2.0:
     resolution: {integrity: sha512-R4nPAVTAU0B9D35/Gk3uJf/7XYbQcyohSKdvAxIRSNghFl4e71hVoGnBNQz9cWaXxO2I10KTC+3jMdvvoKw6dQ==}
     engines: {node: '>=6'}
@@ -3915,6 +3919,10 @@ packages:
   protobufjs@7.6.6:
     resolution: {integrity: sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==}
     engines: {node: '>=12.0.0'}
+
+  protococktail@2.1057788672.0:
+    resolution: {integrity: sha512-6R65GDGBfcvAEDzN9i8BAgXuqijuaA172dnjloukuwr3IhnBZagc/5MMolY6kgnzq8PdcTNqZtJcu5LChQFWlQ==}
+    engines: {node: '>=20.0.0'}
 
   pure-rand@6.1.0:
     resolution: {integrity: sha512-bVWawvoZoBYpp6yIoQtQXHZjmz35RSVHnUOTefl8Vcjr8snTPY1wnpSPMWekcFwbxI6gtmT7rSYPFvz71ldiOA==}
@@ -4639,9 +4647,6 @@ packages:
 
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
-
-  whatsapp-rust-bridge@0.5.4:
-    resolution: {integrity: sha512-yYO1qSs0Fe7tGtnxOFHomocUD6IZtoAgmA4oDFyGIRZ67D3QZk3w7swA6XXFXNQngiyrg2k7tul6IrM3eUFh7A==}
 
   whatwg-encoding@3.1.1:
     resolution: {integrity: sha512-6qN4hJdMwfYBtE3YBTTHhoeuUrDBPZmbQaxWAqSALV/MeEnR5z1xd8UKud2RAkFoPkmB+hli1TZSnyi84xz1vQ==}
@@ -6742,24 +6747,7 @@ snapshots:
       loupe: 3.2.1
       tinyrainbow: 2.0.0
 
-  '@whiskeysockets/baileys@7.0.0(sharp@0.33.5)':
-    dependencies:
-      '@cacheable/node-cache': 1.7.6
-      '@hapi/boom': 9.1.4
-      async-mutex: 0.5.0
-      libsignal: 6.0.0
-      lru-cache: 11.5.4
-      music-metadata: 11.16.1
-      p-queue: 9.3.5
-      pino: 9.14.0
-      protobufjs: 7.6.6
-      sharp: 0.33.5
-      whatsapp-rust-bridge: 0.5.4
-      ws: 8.23.1
-    transitivePeerDependencies:
-      - bufferutil
-      - supports-color
-      - utf-8-validate
+  '@whiskeysockets/baileys-core@0.6.0': {}
 
   abstract-logging@2.0.1: {}
 
@@ -6864,6 +6852,26 @@ snapshots:
       '@babel/types': 7.29.15
     transitivePeerDependencies:
       - supports-color
+
+  baileys@7.1.1(patch_hash=d6a92a31d08f7be6d95d36152b1b6683a0978e18e7d62f0fb970745964a6c7b8)(sharp@0.33.5):
+    dependencies:
+      '@cacheable/node-cache': 1.7.6
+      '@hapi/boom': 9.1.4
+      '@whiskeysockets/baileys-core': 0.6.0
+      async-mutex: 0.5.0
+      libsignal: 7.0.0
+      long: 5.3.2
+      lru-cache: 11.5.4
+      music-metadata: 11.16.1
+      pino: 9.14.0
+      protococktail: 2.1057788672.0
+      ws: 8.23.1
+    optionalDependencies:
+      sharp: 0.33.5
+    transitivePeerDependencies:
+      - bufferutil
+      - supports-color
+      - utf-8-validate
 
   balanced-match@1.0.2: {}
 
@@ -7119,8 +7127,6 @@ snapshots:
   css-what@6.2.2: {}
 
   csstype@3.2.4: {}
-
-  curve25519-js@0.0.4: {}
 
   d3-array@3.2.5:
     dependencies:
@@ -7694,10 +7700,9 @@ snapshots:
 
   kleur@4.1.5: {}
 
-  libsignal@6.0.0:
+  libsignal@7.0.0:
     dependencies:
-      curve25519-js: 0.0.4
-      protobufjs: 7.6.6
+      '@whiskeysockets/baileys-core': 0.6.0
 
   light-my-request@6.8.1:
     dependencies:
@@ -8003,13 +8008,6 @@ snapshots:
     dependencies:
       p-limit: 2.3.0
 
-  p-queue@9.3.5:
-    dependencies:
-      eventemitter3: 5.0.4
-      p-timeout: 7.0.2
-
-  p-timeout@7.0.2: {}
-
   p-try@2.2.0: {}
 
   package-json-from-dist@1.0.1: {}
@@ -8169,6 +8167,11 @@ snapshots:
       '@protobufjs/utf8': 1.1.2
       '@types/node': 26.6.11
       long: 5.3.2
+
+  protococktail@2.1057788672.0:
+    dependencies:
+      long: 5.3.2
+      protobufjs: 7.6.6
 
   pure-rand@6.1.0: {}
 
@@ -8920,8 +8923,6 @@ snapshots:
       - yaml
 
   webpack-virtual-modules@0.6.2: {}
-
-  whatsapp-rust-bridge@0.5.4: {}
 
   whatwg-encoding@3.1.1:
     dependencies:

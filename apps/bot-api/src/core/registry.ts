@@ -103,8 +103,8 @@ const MAIN_COMMANDS = makeCloud('MAIN', [
   { name: 'autochatai', description: 'Aktifkan AI auto-reply saat bot di-mention atau dipanggil.', aliases: ['autoai'], minPlan: 'PRO', accessLevel: 'premium', cooldown: 3 },
   { name: 'memori', description: 'Lihat atau kelola ringkasan memori AI tentang profil kamu.', aliases: ['memory'], minPlan: 'PRO', accessLevel: 'premium', cooldown: 3 },
   { name: 'setprefix', description: 'Ubah prefix command bot secara dinamis.', aliases: ['prefix'], accessLevel: 'owner', usage: '{prefix}setprefix <simbol>', example: '{prefix}setprefix .', cooldown: 3 },
-  { name: 'setmenumode', description: 'Ubah gaya tampilan daftar !menu bot.', aliases: ['menumode'], minPlan: 'PRO', accessLevel: 'owner', cooldown: 5 },
-  { name: 'setmenuimg', description: 'Pasang gambar header khusus pada pesan !menu.', aliases: ['setmenuimage'], minPlan: 'PRO', accessLevel: 'owner', cooldown: 5 },
+  { name: 'setmenumode', description: 'Ubah gaya tampilan daftar menu bot (full, compact, category).', aliases: ['menumode'], usage: '{prefix}setmenumode <full|compact|category>', example: '{prefix}setmenumode compact', minPlan: 'PRO', accessLevel: 'owner', cooldown: 5 },
+  { name: 'setmenuimg', description: 'Pasang gambar header khusus pada pesan menu bot.', aliases: ['setmenuimage'], usage: '{prefix}setmenuimg', example: '{prefix}setmenuimg', minPlan: 'PRO', accessLevel: 'owner', cooldown: 5 },
   { name: 'delmenuimg', description: 'Hapus gambar menu agar daftar kembali teks murni.', aliases: ['delmenuimage'], minPlan: 'PRO', accessLevel: 'owner', cooldown: 5 },
 ]);
 
@@ -113,7 +113,7 @@ const USER_COMMANDS = makeCloud('USER', [
   { name: 'limit', description: 'Cek sisa kuota limit harian kamu.', aliases: ['ceklimit'], cooldown: 2 },
   { name: 'cekpremium', description: 'Periksa status keanggotaan Premium dan masa aktifnya.', aliases: ['cekprem'], cooldown: 2 },
   { name: 'shop', description: 'Tampilkan katalog konversi points ke limit, premium, dan item RPG.', aliases: ['toko'], cooldown: 3 },
-  { name: 'buy', description: 'Beli limit, paket premium, atau item dari toko menggunakan points.', aliases: ['beli'], usage: '{prefix}buy <item> [qty]', example: '{prefix}buy limit 5', cooldown: 2 },
+  { name: 'buy', description: 'Beli limit, upgrade paket VIP, atau beli item toko menggunakan points.', aliases: ['beli', 'upgrade'], usage: '{prefix}buy <limit|pro|ultimate|item> [qty]', example: '{prefix}buy limit 5', cooldown: 2 },
   { name: 'redeem', description: 'Klaim kode hadiah lewat transaksi atomik RedeemCode.', usage: '{prefix}redeem <kode>', example: '{prefix}redeem SPYLAUNCH2026', cooldown: 5 },
   { name: 'transfer', description: 'Kirim points ke pengguna WhatsApp lain secara aman.', usage: '{prefix}transfer <nomor> <jumlah>', example: '{prefix}transfer 6285711223344 250', aliases: ['tf', 'pay', 'kirimpoint'], cooldown: 5 },
   { name: 'leaderboard', description: 'Papan peringkat global pengguna dengan points tertinggi.', aliases: ['lb', 'top', 'topexp', 'peringkat'], cooldown: 4 },

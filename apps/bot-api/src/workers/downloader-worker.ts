@@ -15,6 +15,7 @@ import {
   MAX_MEDIA_FILE_BYTES,
   runWithTempDir,
 } from '../services/media-renderer.js';
+import { formatNumber, spyCard, spyUsageError } from '../core/formatter.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -111,6 +112,7 @@ async function runSearchFallback(platform: string, query: string): Promise<Downl
 export async function executeDownloadJob(input: DownloadJobInput): Promise<DownloadJobResult> {
   const platform = input.platform.toLowerCase();
   const query = input.query.trim();
+  const prefix = input.prefix || '!';
 
   if (platform === 'ytsearch' || platform === 'play' || (platform === 'spotify' && !isSafeHttpUrl(query))) {
     return runSearchFallback(platform, query);
@@ -119,21 +121,54 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
   if (platform === 'igstory' && !query.startsWith('http')) {
     return {
       ok: true,
-      message: `📸 *Instagram Story (@${query.replace(/^@/, '')}):* Profil siap dicek di jalur publik atau kirim tautan Story lengkap untuk ekstraksi media.`,
+      message: spyCard({
+        title: 'INSTAGRAM STORY',
+        badge: `@${query.replace(/^@/, '')}`,
+        sections: [
+          {
+            lines: [
+              `• Target Akun: *@${query.replace(/^@/, '')}*`,
+              '• Status: Profil publik terdeteksi siap diproses.',
+            ],
+          },
+        ],
+        footer: `Kirim tautan Story lengkap ke ${prefix}igstory <url> untuk ekstraksi media.`,
+      }),
     };
   }
 
   if (platform === 'pinterest' && !isSafeHttpUrl(query)) {
     return {
       ok: true,
-      message: `📌 *Pinterest Search ("${query}"):* https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`,
+      message: spyCard({
+        title: 'PINTEREST SEARCH',
+        badge: 'PINS',
+        sections: [
+          {
+            lines: [
+              `• Kata Kunci: *${query}*`,
+              `• Tautan: https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`,
+            ],
+          },
+        ],
+        footer: `Kirim tautan pin langsung ke ${prefix}pinterest <url> untuk mengunduh.`,
+      }),
     };
   }
 
   if (!isSafeHttpUrl(query)) {
     return {
       ok: false,
-      message: `⚠️ Masukkan URL http/https yang valid untuk *!${platform}*.`,
+      message: spyUsageError({
+        command: platform,
+        prefix,
+        reason: `Tautan http/https untuk ${platform.toUpperCase()} belum valid atau masih kosong.`,
+        usage: `${prefix}${platform} <url>`,
+        examples: [
+          `${prefix}${platform} https://example.com/media`,
+          `${prefix}${platform} https://youtu.be/dQw4w9WgXcQ`,
+        ],
+      }),
     };
   }
 
@@ -141,7 +176,16 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
   if (domainRegex && !domainRegex.test(query)) {
     return {
       ok: false,
-      message: `⚠️ URL tersebut tidak cocok dengan platform *${platform.toUpperCase()}*. Periksa kembali tautan yang dikirim.`,
+      message: spyUsageError({
+        command: platform,
+        prefix,
+        reason: `Domain URL tidak sesuai dengan layanan ${platform.toUpperCase()}.`,
+        usage: `${prefix}${platform} <url_${platform}>`,
+        examples: [
+          `${prefix}${platform} https://${platform.startsWith('yt') ? 'youtu.be/dQw4w9WgXcQ' : `${platform}.com/...`}`,
+          `${prefix}menu ${platform}`,
+        ],
+      }),
     };
   }
 
@@ -156,17 +200,53 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
       if (sizeBytes > MAX_DOCUMENT_FILE_BYTES) {
         return {
           ok: false,
-          message: `📦 Ukuran file (${Math.round(sizeBytes / (1024 * 1024))} MB) melebihi batas dokumen 100 MB.`,
+          message: spyCard({
+            title: 'BERKAS TERLALU BESAR',
+            badge: platform.toUpperCase(),
+            sections: [
+              {
+                lines: [
+                  `• Ukuran File: *${formatNumber(Math.round(sizeBytes / (1024 * 1024)))} MB*`,
+                  `• Batas Maksimal: *100 MB*`,
+                ],
+              },
+            ],
+            footer: 'Kompres file terlebih dahulu atau gunakan tautan bagian terpisah.',
+          }),
         };
       }
       return {
         ok: true,
-        message: `📁 *${platform.toUpperCase()} Siap:* Tautan terverifikasi (${head.status})${sizeBytes ? ` • ${Math.round(sizeBytes / 1024)} KB` : ''}.\n🔗 ${query}`,
+        message: spyCard({
+          title: `DOKUMEN ${platform.toUpperCase()}`,
+          badge: `HTTP ${head.status}`,
+          sections: [
+            {
+              lines: [
+                `• Ukuran: *${sizeBytes ? `${formatNumber(Math.round(sizeBytes / 1024))} KB` : 'Terverifikasi'}*`,
+                `• Tautan: ${query}`,
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}menu downloader untuk opsi pengunduhan lain.`,
+        }),
       };
     } catch {
       return {
         ok: false,
-        message: `⚠️ Tautan *${platform.toUpperCase()}* bersifat privat, kedaluwarsa, atau tidak dapat dijangkau server saat ini.`,
+        message: spyCard({
+          title: 'TAUTAN TIDAK TERJANGKAU',
+          badge: platform.toUpperCase(),
+          sections: [
+            {
+              lines: [
+                `Server tidak dapat mengakses file *${platform.toUpperCase()}* tersebut.`,
+                '• Penyebab Umum: Tautan privat, kedaluwarsa, atau diblokir host.',
+              ],
+            },
+          ],
+          footer: 'Pastikan izin akses tautan bersifat publik lalu coba ulang.',
+        }),
       };
     }
   }
@@ -175,7 +255,20 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
   if (!hasYtDlp) {
     return {
       ok: true,
-      message: `📥 *Parser ${platform.toUpperCase()}:* Tautan \`${query}\` valid dan siap diproses di runtime Cloud API / Baileys.`,
+      message: spyCard({
+        title: `PARSER ${platform.toUpperCase()}`,
+        badge: 'TERVALIDASI',
+        sections: [
+          {
+            lines: [
+              `• Platform: *${platform.toUpperCase()}*`,
+              `• URL Valid: \`${query}\``,
+              '• Status Runtime: Tautan terverifikasi di Cloud API / Baileys.',
+            ],
+          },
+        ],
+        footer: 'Pasang binary yt-dlp pada host agar ekstraksi media biner berjalan langsung.',
+      }),
     };
   }
 
@@ -203,7 +296,19 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
       if (!firstFile) {
         return {
           ok: false,
-          message: `⚠️ Media *${platform.toUpperCase()}* tidak tersedia (mungkin privat, geo-blocked, atau melebihi batas ukuran).`,
+          message: spyCard({
+            title: 'MEDIA TIDAK TERSEDIA',
+            badge: platform.toUpperCase(),
+            sections: [
+              {
+                lines: [
+                  `Berkas *${platform.toUpperCase()}* tidak menghasilkan media siap unduh.`,
+                  '• Kemungkinan: Konten privat, terbatasi wilayah, atau >100 MB.',
+                ],
+              },
+            ],
+            footer: 'Periksa ketersediaan publik tautan lalu ulangi.',
+          }),
         };
       }
 
@@ -212,7 +317,19 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
       if (buffer.byteLength > MAX_DOCUMENT_FILE_BYTES) {
         return {
           ok: false,
-          message: `📦 File hasil unduhan (${Math.round(buffer.byteLength / (1024 * 1024))} MB) melebihi batas maksimum 100 MB.`,
+          message: spyCard({
+            title: 'UKURAN MELEBIHI BATAS',
+            badge: platform.toUpperCase(),
+            sections: [
+              {
+                lines: [
+                  `• Ukuran Unduhan: *${formatNumber(Math.round(buffer.byteLength / (1024 * 1024)))} MB*`,
+                  `• Batas WhatsApp: *100 MB*`,
+                ],
+              },
+            ],
+            footer: 'Pilih resolusi standar tanpa mode HD untuk file lebih ringan.',
+          }),
         };
       }
 
@@ -220,17 +337,41 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
       const asDocument = buffer.byteLength > MAX_MEDIA_FILE_BYTES;
       return {
         ok: true,
-        message: `✅ *${platform.toUpperCase()}* selesai (${Math.round(buffer.byteLength / 1024)} KB).`,
+        message: `Unduhan *${platform.toUpperCase()}* selesai (${formatNumber(Math.round(buffer.byteLength / 1024))} KB).`,
         buffer,
         mimeType,
         filename: `${platform}-${Date.now()}.${ext}`,
         asDocument,
-        caption: `📥 *${platform.toUpperCase()} Downloader*`,
+        caption: spyCard({
+          title: `${platform.toUpperCase()} DOWNLOADER`,
+          badge: `${formatNumber(Math.round(buffer.byteLength / 1024))} KB`,
+          sections: [
+            {
+              lines: [
+                `• Format: *${ext.toUpperCase()}*`,
+                `• Pengiriman: *${asDocument ? 'Dokumen (>16 MB)' : 'Media Langsung'}*`,
+              ],
+            },
+          ],
+          footer: `Diunduh via ${prefix}${platform}.`,
+        }),
       };
     } catch {
       return {
         ok: false,
-        message: `⚠️ Gagal mengunduh dari *${platform.toUpperCase()}*. Pastikan tautan publik, tidak diproteksi login, dan berukuran <= 16 MB (atau <= 100 MB dokumen).`,
+        message: spyCard({
+          title: 'UNDUHAN BELUM BERHASIL',
+          badge: platform.toUpperCase(),
+          sections: [
+            {
+              lines: [
+                `Media dari *${platform.toUpperCase()}* tidak dapat ditarik saat ini.`,
+                '• Syarat: Tautan publik tanpa login, maks 16 MB media / 100 MB dokumen.',
+              ],
+            },
+          ],
+          footer: `Periksa ulang tautan lalu jalankan ${prefix}${platform} <url> kembali.`,
+        }),
       };
     }
   });

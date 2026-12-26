@@ -1,4 +1,5 @@
 import type { CommandExecutionContext } from '../commands/context.js';
+import { formatNumber, spyCard, spyUsageError } from '../core/formatter.js';
 
 interface TicTacToeState {
   board: string[];
@@ -138,7 +139,7 @@ export async function handleMaxInteractiveGame(
 ): Promise<string | null> {
   const { command, args, adapter, senderPhone, store, user, config } = ctx;
   const name = command.name;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
   const key = ctx.replyJid ?? senderPhone;
 
   // 1. Suit (Batu Gunting Kertas)
@@ -154,7 +155,13 @@ export async function handleMaxInteractiveGame(
     };
     const playerChoice = map[pick];
     if (!playerChoice) {
-      const msg = `✊✌️✋ Gunakan: *${prefix}suit <batu|gunting|kertas>*`;
+      const msg = spyUsageError({
+        command: 'suit',
+        prefix,
+        reason: 'Pilihan suit belum ditentukan (batu, gunting, atau kertas).',
+        usage: `${prefix}suit <batu|gunting|kertas>`,
+        examples: [`${prefix}suit batu`, `${prefix}suit gunting`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -168,13 +175,20 @@ export async function handleMaxInteractiveGame(
     if (playerWins) {
       await store.updateUser(user.phone, { pointsDelta: 120, expDelta: 30 });
     }
-    const statusText =
-      playerChoice === botChoice
-        ? '🤝 *SERI!*'
-        : playerWins
-          ? '🏆 *KAMU MENANG!* (+120 Points, +30 EXP)'
-          : '😅 *Bot Menang!* Coba lagi.';
-    const msg = `✊✌️✋ Kamu: *${playerChoice}* vs Bot: *${botChoice}*\n${statusText}`;
+    const badge = playerChoice === botChoice ? 'SERI' : playerWins ? 'MENANG' : 'KALAH';
+    const msg = spyCard({
+      title: 'SUIT JEPANG',
+      badge,
+      sections: [
+        {
+          lines: [
+            `• Kamu: *${playerChoice}* vs Bot: *${botChoice}*`,
+            `• Hasil: ${playerChoice === botChoice ? 'Seri!' : playerWins ? '*+120 Points* & *+30 EXP*' : 'Belum beruntung, coba lagi!'}`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}suit kertas untuk tanding ronde berikutnya.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -187,7 +201,16 @@ export async function handleMaxInteractiveGame(
       state = { board: ['', '', '', '', '', '', '', '', ''], finished: false };
       tttSessions.set(key, state);
       if (!arg || arg === 'reset' || arg === 'new') {
-        const msg = `⭕❌ *TicTacToe Dimulai!*\nKamu bermain sebagai ❌.\n\n${formatTttBoard(state.board)}\n\nPilih kotak 1–9: *${prefix}ttt <angka>*`;
+        const msg = spyCard({
+          title: 'TICTACTOE DIMULAI',
+          badge: 'SIMBOL ❌',
+          sections: [
+            {
+              lines: [formatTttBoard(state.board)],
+            },
+          ],
+          footer: `Pilih kotak 1–9 dengan ${prefix}ttt <angka>.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -195,7 +218,19 @@ export async function handleMaxInteractiveGame(
 
     const pos = Number.parseInt(arg, 10) - 1;
     if (Number.isNaN(pos) || pos < 0 || pos > 8 || state.board[pos]) {
-      const msg = `❌ Posisi tidak valid atau sudah terisi.\n\n${formatTttBoard(state.board)}\nPilih angka kosong: *${prefix}ttt 1..9*`;
+      const msg = spyCard({
+        title: 'POSISI TIDAK VALID',
+        badge: 'TICTACTOE',
+        sections: [
+          {
+            lines: [
+              'Kotak sudah terisi atau berada di luar rentang 1–9.',
+              formatTttBoard(state.board),
+            ],
+          },
+        ],
+        footer: `Pilih angka kotak kosong via ${prefix}ttt 1..9.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -213,20 +248,36 @@ export async function handleMaxInteractiveGame(
       }
     }
 
-    let footer = `Giliranmu (❌): ketik *${prefix}ttt <1-9>*`;
+    let badge = 'GILIRANMU';
+    let statusLine = `• Giliran: ❌ (ketik \`${prefix}ttt <1-9>\`)`;
+    let footer = `Pilih kotak berikutnya dengan ${prefix}ttt <angka>.`;
     if (winner === 'X') {
       state.finished = true;
       await store.updateUser(user.phone, { pointsDelta: 250, expDelta: 60 });
-      footer = '🏆 *KAMU MENANG!* (+250 Points, +60 EXP)';
+      badge = 'MENANG';
+      statusLine = '• Hasil: *KAMU MENANG!* (+250 Points, +60 EXP)';
+      footer = `Ketik ${prefix}ttt untuk memulai pertandingan baru.`;
     } else if (winner === 'O') {
       state.finished = true;
-      footer = '🤖 *Bot (⭕) Menang!* Ketik *!ttt* untuk tanding ulang.';
+      badge = 'BOT MENANG';
+      statusLine = '• Hasil: *Bot (⭕) Menang!*';
+      footer = `Ketik ${prefix}ttt untuk tanding ulang.`;
     } else if (winner === 'DRAW') {
       state.finished = true;
       await store.updateUser(user.phone, { pointsDelta: 60, expDelta: 15 });
-      footer = '🤝 *SERI!* (+60 Points)';
+      badge = 'SERI';
+      statusLine = '• Hasil: *Seri!* (+60 Points, +15 EXP)';
+      footer = `Ketik ${prefix}ttt untuk ronde penentuan.`;
     }
-    const msg = `⭕❌ *TicTacToe*\n\n${formatTttBoard(state.board)}\n\n${footer}`;
+    const msg = spyCard({
+      title: 'TICTACTOE',
+      badge,
+      sections: [
+        { lines: [formatTttBoard(state.board)] },
+        { lines: [statusLine] },
+      ],
+      footer,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -239,7 +290,19 @@ export async function handleMaxInteractiveGame(
       state = { candidates: [...AKINATOR_BANK], step: 0 };
       akiSessions.set(senderPhone, state);
       const firstQ = AKINATOR_QUESTIONS[0]!;
-      const msg = `🧞 *AKINATOR SPY*\nPikirkan satu tokoh terkenal...\n1️⃣ ${firstQ.q}\n\nJawab: *${prefix}aki ya* atau *${prefix}aki tidak*`;
+      const msg = spyCard({
+        title: 'AKINATOR SPY',
+        badge: 'PERTANYAAN #1',
+        sections: [
+          {
+            lines: [
+              'Pikirkan satu tokoh terkenal...',
+              `1. ${firstQ.q}`,
+            ],
+          },
+        ],
+        footer: `Jawab dengan ${prefix}aki ya atau ${prefix}aki tidak.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -258,13 +321,34 @@ export async function handleMaxInteractiveGame(
       const guess = state.candidates[0]!;
       akiSessions.delete(senderPhone);
       await store.updateUser(user.phone, { pointsDelta: 150, expDelta: 40 });
-      const msg = `🧞 *Tebakan Akinator:* Tokoh yang kamu pikirkan pasti **${guess.name}**! 🎉\n(+150 Points, +40 EXP • Ketik *${prefix}aki* untuk main lagi)`;
+      const msg = spyCard({
+        title: 'TEBAKAN AKINATOR',
+        badge: 'SELESAI',
+        sections: [
+          {
+            lines: [
+              `Tokoh yang kamu pikirkan pasti *${guess.name}*!`,
+              '• Hadiah Sesi: *+150 Points* & *+40 EXP*',
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}aki untuk bermain lagi.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
     const nextQ = AKINATOR_QUESTIONS[state.step]!;
-    const msg = `🧞 Pertanyaan #${state.step + 1}: ${nextQ.q}\nJawab: *${prefix}aki ya* atau *${prefix}aki tidak*`;
+    const msg = spyCard({
+      title: 'AKINATOR SPY',
+      badge: `Pertanyaan #${state.step + 1}`,
+      sections: [
+        {
+          lines: [`Pertanyaan #${state.step + 1}: ${nextQ.q}`],
+        },
+      ],
+      footer: `Jawab dengan ${prefix}aki ya atau ${prefix}aki tidak.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -277,24 +361,58 @@ export async function handleMaxInteractiveGame(
       const starter = KBBI_WORDS[Math.floor(Math.random() * KBBI_WORDS.length)]!;
       state = { currentWord: starter, usedWords: [starter], score: 0 };
       skSessions.set(key, state);
-      const msg = `🔤 *Sambung Kata KBBI Dimulai!*\nKata pertama: *${starter.toUpperCase()}*\nSambung dari huruf *${starter.slice(-1).toUpperCase()}*: ketik *${prefix}sk <kata>*`;
+      const msg = spyCard({
+        title: 'Sambung Kata KBBI',
+        badge: 'MULAI',
+        sections: [
+          {
+            lines: [
+              `• Kata Pembuka: *${starter.toUpperCase()}*`,
+              `• Lanjutkan Dari Huruf: *${starter.slice(-1).toUpperCase()}*`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}sk <kata> untuk melanjutkan rantai kata.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
     const neededChar = state.currentWord.slice(-1);
     if (word.length < 3) {
-      const msg = '⚠️ Minimal 3 huruf untuk menyambung kata!';
+      const msg = spyUsageError({
+        command: 'sk',
+        prefix,
+        reason: 'Panjang kata minimal 3 huruf agar valid dalam rantai Sambung Kata.',
+        usage: `${prefix}sk <kata_kbbi>`,
+        examples: [`${prefix}sk ${neededChar}kan`, `${prefix}sk ${neededChar}wan`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (word[0] !== neededChar) {
-      const msg = `❌ Kata *${word.toUpperCase()}* harus diawali huruf *${neededChar.toUpperCase()}*!`;
+      const msg = spyCard({
+        title: 'AWALAN TIDAK COCOK',
+        badge: `HURUF ${neededChar.toUpperCase()}`,
+        sections: [
+          {
+            lines: [
+              `Kata *${word.toUpperCase()}* harus diawali huruf *${neededChar.toUpperCase()}*.`,
+            ],
+          },
+        ],
+        footer: `Coba kata lain yang berawalan ${neededChar.toUpperCase()} via ${prefix}sk <kata>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (state.usedWords.includes(word)) {
-      const msg = `⚠️ Kata *${word.toUpperCase()}* sudah dipakai pada ronde ini.`;
+      const msg = spyCard({
+        title: 'KATA SUDAH DIPAKAI',
+        badge: word.toUpperCase(),
+        sections: [{ lines: [`Kata *${word.toUpperCase()}* sudah muncul di ronde ini.`] }],
+        footer: `Cari kata lain dari huruf ${neededChar.toUpperCase()} via ${prefix}sk <kata>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -310,7 +428,20 @@ export async function handleMaxInteractiveGame(
     state.usedWords.push(botReply);
     state.currentWord = botReply;
 
-    const msg = `✅ *${word.toUpperCase()}* (+40 pts) -> Bot balas: *${botReply.toUpperCase()}*\nGiliranmu dari huruf *${botReply.slice(-1).toUpperCase()}*! (Skor sesi: ${state.score})`;
+    const msg = spyCard({
+      title: 'Sambung Kata KBBI',
+      badge: `SKOR ${formatNumber(state.score)}`,
+      sections: [
+        {
+          lines: [
+            `• Katamu: *${word.toUpperCase()}* (+40 Points)`,
+            `• Balasan Bot: *${botReply.toUpperCase()}*`,
+            `• Huruf Berikutnya: *${botReply.slice(-1).toUpperCase()}*`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}sk <kata> dimulai dari huruf ${botReply.slice(-1).toUpperCase()}.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -323,7 +454,19 @@ export async function handleMaxInteractiveGame(
       state = { positions: { [senderPhone]: 1 }, startedAt: Date.now() };
       utSessions.set(key, state);
       if (sub === 'reset' || !sub) {
-        const msg = `🎲🐍 *Ular Tangga Dimulai!*\nPosisi *${user.pushName}*: Kotak 1/100.\nLempar dadu: *${prefix}ut roll*`;
+        const msg = spyCard({
+          title: 'ULAR TANGGA',
+          badge: 'KOTAK 1/100',
+          sections: [
+            {
+              lines: [
+                `• Pemain: *${user.pushName}*`,
+                '• Posisi Awal: Kotak *1/100*',
+              ],
+            },
+          ],
+          footer: `Lempar dadu pertama dengan ${prefix}ut roll.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -336,12 +479,12 @@ export async function handleMaxInteractiveGame(
     const dice = 1 + Math.floor(Math.random() * 6);
     let nextPos = state.positions[senderPhone]! + dice;
     if (nextPos > 100) nextPos = 100 - (nextPos - 100);
-    let eventNote = '';
+    let eventNote = 'Jalan normal';
     if (LADDERS[nextPos]) {
-      eventNote = ` 🪜 *Naik Tangga* ke ${LADDERS[nextPos]}!`;
+      eventNote = `Naik tangga ke kotak *${LADDERS[nextPos]}*`;
       nextPos = LADDERS[nextPos]!;
     } else if (SNAKES[nextPos]) {
-      eventNote = ` 🐍 *Kena Ular* turun ke ${SNAKES[nextPos]}!`;
+      eventNote = `Kena ular turun ke kotak *${SNAKES[nextPos]}*`;
       nextPos = SNAKES[nextPos]!;
     }
     state.positions[senderPhone] = nextPos;
@@ -349,15 +492,44 @@ export async function handleMaxInteractiveGame(
     if (nextPos === 100) {
       utSessions.delete(key);
       await store.updateUser(user.phone, { pointsDelta: 400, expDelta: 100 });
-      const msg = `🎲 Dadu: *${dice}* -> Kotak *100*!\n🏆 *SELAMAT ${user.pushName.toUpperCase()} MENANG ULAR TANGGA!* (+400 Points, +100 EXP)`;
+      const msg = spyCard({
+        title: 'PEMENANG ULAR TANGGA',
+        badge: 'KOTAK 100',
+        sections: [
+          {
+            lines: [
+              `• Dadu: *${dice}* -> Kotak *100*`,
+              `• Juara: *${user.pushName.toUpperCase()}*`,
+              '• Hadiah: *+400 Points* & *+100 EXP*',
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}ut roll untuk memulai papan permainan baru.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
-    const boardLines = Object.entries(state.positions)
-      .map(([p, pos]) => `• ${p === senderPhone ? user.pushName : p}: Kotak *${pos}/100*`)
-      .join('\n');
-    const msg = `🎲 Dadu: *${dice}*${eventNote}\nPosisi kamu sekarang: *${nextPos}/100*\n\n${boardLines}\nLanjut: *${prefix}ut roll*`;
+    const boardLines = Object.entries(state.positions).map(
+      ([p, pos]) => `• ${p === senderPhone ? user.pushName : p}: Kotak *${pos}/100*`,
+    );
+    const msg = spyCard({
+      title: 'ULAR TANGGA',
+      badge: `KOTAK ${nextPos}/100`,
+      sections: [
+        {
+          lines: [
+            `• Dadu: *${dice}*`,
+            `• Kejadian: ${eventNote}`,
+          ],
+        },
+        {
+          heading: 'Posisi Pemain',
+          lines: boardLines,
+        },
+      ],
+      footer: `Ketik ${prefix}ut roll untuk giliran selanjutnya.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -374,7 +546,19 @@ export async function handleMaxInteractiveGame(
       };
       unoSessions.set(senderPhone, state);
       const list = state.hand.map((c, i) => `${i + 1}. [${c.color} ${c.value}]`).join(' | ');
-      const msg = `🃏 *UNO Dimulai!*\nKartu Atas: *[${state.top.color} ${state.top.value}]*\nKartumu:\n${list}\n\nMainkan: *${prefix}uno play <no>* atau *${prefix}uno draw*`;
+      const msg = spyCard({
+        title: 'UNO SPY STUDIO',
+        badge: 'MULAI',
+        sections: [
+          {
+            lines: [
+              `• Kartu Atas: *[${state.top.color} ${state.top.value}]*`,
+              `• Kartumu (${state.hand.length}): ${list}`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}uno play <no> untuk bermain atau ${prefix}uno draw untuk ambil kartu.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -382,7 +566,19 @@ export async function handleMaxInteractiveGame(
     if (sub === 'draw') {
       const drawn = randomUnoCard();
       state.hand.push(drawn);
-      const msg = `🃏 Kamu mengambil kartu *[${drawn.color} ${drawn.value}]* (Total kartu: ${state.hand.length}).`;
+      const msg = spyCard({
+        title: 'AMBIL KARTU UNO',
+        badge: `${state.hand.length} KARTU`,
+        sections: [
+          {
+            lines: [
+              `• Kartu Diambil: *[${drawn.color} ${drawn.value}]*`,
+              `• Kartu Atas: *[${state.top.color} ${state.top.value}]*`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}uno play <no> jika sudah ada kartu yang cocok.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -391,12 +587,30 @@ export async function handleMaxInteractiveGame(
       const idx = (Number.parseInt(args[1] || '0', 10) || 0) - 1;
       const chosen = state.hand[idx];
       if (!chosen) {
-        const msg = `Nomor kartu tidak valid. Pilih 1..${state.hand.length}.`;
+        const msg = spyUsageError({
+          command: 'uno',
+          prefix,
+          reason: `Nomor kartu di luar jangkauan tanganmu (pilih 1 sampai ${state.hand.length}).`,
+          usage: `${prefix}uno play <nomor_kartu>`,
+          examples: [`${prefix}uno play 1`, `${prefix}uno draw`],
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
       if (chosen.color !== state.top.color && chosen.value !== state.top.value) {
-        const msg = `⚠️ Kartu *[${chosen.color} ${chosen.value}]* tidak cocok dengan *[${state.top.color} ${state.top.value}]*!`;
+        const msg = spyCard({
+          title: 'KARTU TIDAK COCOK',
+          badge: `${state.top.color.toUpperCase()}`,
+          sections: [
+            {
+              lines: [
+                `• Kartu Dipilih: *[${chosen.color} ${chosen.value}]*`,
+                `• Kartu Atas: *[${state.top.color} ${state.top.value}]*`,
+              ],
+            },
+          ],
+          footer: `Mainkan warna/angka yang sama atau ketik ${prefix}uno draw.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -405,18 +619,55 @@ export async function handleMaxInteractiveGame(
       if (state.hand.length === 0) {
         unoSessions.delete(senderPhone);
         await store.updateUser(user.phone, { pointsDelta: 350, expDelta: 80 });
-        const msg = '🏆 *UNO!! KAMU MENANG!* Kartu habis! (+350 Points, +80 EXP)';
+        const msg = spyCard({
+          title: 'UNO!! MENANG',
+          badge: '+350 PTS',
+          sections: [
+            {
+              lines: [
+                'Semua kartumu habis!',
+                '• Hadiah: *+350 Points* & *+80 EXP*',
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}uno untuk memulai ronde baru.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
       const list = state.hand.map((c, i) => `${i + 1}. [${c.color} ${c.value}]`).join(' | ');
-      const msg = `🃏 Dimainkan: *[${chosen.color} ${chosen.value}]*!\nSisa kartumu (${state.hand.length}):\n${list}`;
+      const msg = spyCard({
+        title: 'KARTU DIMAINKAN',
+        badge: `${state.hand.length} SISA`,
+        sections: [
+          {
+            lines: [
+              `• Dimainkan: *[${chosen.color} ${chosen.value}]*`,
+              `• Kartu Atas: *[${state.top.color} ${state.top.value}]*`,
+              `• Sisa Kartumu (${state.hand.length}): ${list}`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}uno play <no> atau ${prefix}uno draw.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
 
     const list = state.hand.map((c, i) => `${i + 1}. [${c.color} ${c.value}]`).join(' | ');
-    const msg = `🃏 Kartu Atas: *[${state.top.color} ${state.top.value}]*\nKartumu: ${list}`;
+    const msg = spyCard({
+      title: 'STATUS KARTU UNO',
+      badge: `${state.hand.length} KARTU`,
+      sections: [
+        {
+          lines: [
+            `• Kartu Atas: *[${state.top.color} ${state.top.value}]*`,
+            `• Kartumu: ${list}`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}uno play <no> untuk bermain.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -436,14 +687,32 @@ export async function handleMaxInteractiveGame(
       };
       ucSessions.set(key, state);
       if (sub !== 'start' && sub !== 'join') {
-        const msg = `🕵️ *Undercover Lobby*\nPemain: ${state.players.length} (Kamu bergabung)\nKetik *${prefix}uc join*, *${prefix}uc start*, *${prefix}uc clue <kata>*, atau *${prefix}uc vote <nomor>*`;
+        const msg = spyCard({
+          title: 'UNDERCOVER LOBBY',
+          badge: `${state.players.length} PEMAIN`,
+          sections: [
+            {
+              lines: [
+                `• Pemain Masuk: *${state.players.length}*`,
+                `• Bergabung: \`${prefix}uc join\``,
+                `• Mulai Ronde: \`${prefix}uc start\``,
+              ],
+            },
+          ],
+          footer: `Setelah dimulai, kirim petunjuk lewat ${prefix}uc clue <kata>.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
     }
     if (sub === 'join') {
       if (!state.players.includes(senderPhone)) state.players.push(senderPhone);
-      const msg = `✅ *${user.pushName}* bergabung ke Undercover (${state.players.length} pemain).`;
+      const msg = spyCard({
+        title: 'BERGABUNG UNDERCOVER',
+        badge: `${state.players.length} PEMAIN`,
+        sections: [{ lines: [`• Pemain Baru: *${user.pushName}*`] }],
+        footer: `Mulai permainan ketika semua siap lewat ${prefix}uc start.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -461,15 +730,41 @@ export async function handleMaxInteractiveGame(
       state.undercoverPhone = state.players[Math.floor(Math.random() * state.players.length)]!;
       for (const p of state.players) {
         const w = p === state.undercoverPhone ? uw : cw;
-        await adapter.sendText(p, `🕵️ Kata Rahasia Undercover kamu: *${w}*`);
+        await adapter.sendText(
+          p,
+          spyCard({
+            title: 'KATA RAHASIA UNDERCOVER',
+            badge: 'PRIVAT',
+            sections: [{ lines: [`• Kata Kamu: *${w}*`] }],
+            footer: 'Jangan bocorkan katamu secara gamblang; beri clue aman!',
+          }),
+        );
       }
-      const msg = `🕵️ *Permainan Undercover Dimulai!* (${state.players.length} pemain)\nKirim petunjuk satu kata via *${prefix}uc clue <kata>*, lalu *${prefix}uc vote <nomor>*.`;
+      const msg = spyCard({
+        title: 'Undercover Dimulai',
+        badge: `${state.players.length} PEMAIN`,
+        sections: [
+          {
+            lines: [
+              'Kata rahasia sudah dikirim ke DM masing-masing pemain.',
+              `• Kirim Clue: \`${prefix}uc clue <kata>\``,
+              `• Vote Tersangka: \`${prefix}uc vote <nomor>\``,
+            ],
+          },
+        ],
+        footer: `Waspadai penyusup yang memberi clue janggal.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (sub === 'clue') {
       state.clues[senderPhone] = args.slice(1).join(' ') || 'Rahasia';
-      const msg = `🗣️ Clue dari *${user.pushName}*: "${state.clues[senderPhone]}"`;
+      const msg = spyCard({
+        title: 'CLUE UNDERCOVER',
+        badge: user.pushName,
+        sections: [{ lines: [`• Petunjuk: "${state.clues[senderPhone]}"`] }],
+        footer: `Lanjut diskusi dan vote lewat ${prefix}uc vote <nomor>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -478,13 +773,29 @@ export async function handleMaxInteractiveGame(
       const caught = voted && state.undercoverPhone.includes(voted);
       ucSessions.delete(key);
       if (caught) await store.updateUser(user.phone, { pointsDelta: 300, expDelta: 75 });
-      const msg = caught
-        ? `🎉 *TEPAT!* ${state.undercoverPhone} adalah Undercover (kata: ${state.undercoverWord})! +300 Points!`
-        : `😈 *Meleset!* Undercover sebenarnya adalah ${state.undercoverPhone} (${state.undercoverWord} vs ${state.civilianWord}).`;
+      const msg = spyCard({
+        title: caught ? 'PENYUSUP TERTANGKAP' : 'VOTE MELESET',
+        badge: caught ? '+300 PTS' : 'GAME OVER',
+        sections: [
+          {
+            lines: [
+              `• Undercover Asli: \`${state.undercoverPhone}\``,
+              `• Kata Undercover: *${state.undercoverWord}* (Warga: *${state.civilianWord}*)`,
+              caught ? '• Hadiah: *+300 Points* & *+75 EXP*' : null,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}uc start untuk ronde baru.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = `🕵️ Status Undercover: ${state.phase} (${state.players.length} pemain)`;
+    const msg = spyCard({
+      title: 'STATUS UNDERCOVER',
+      badge: state.phase,
+      sections: [{ lines: [`• Total Pemain: *${state.players.length}*`] }],
+      footer: `Ketik ${prefix}uc vote <nomor> untuk menentukan tersangka.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -502,7 +813,20 @@ export async function handleMaxInteractiveGame(
       };
       wwSessions.set(key, state);
       if (sub !== 'start' && sub !== 'join') {
-        const msg = `🐺 *Werewolf Lobby*\nPemain: ${state.players.length}\nKetik *${prefix}ww join*, *${prefix}ww start*, atau *${prefix}ww vote <nomor>*`;
+        const msg = spyCard({
+          title: 'WEREWOLF LOBBY',
+          badge: `${state.players.length} WARGA`,
+          sections: [
+            {
+              lines: [
+                `• Pemain Masuk: *${state.players.length}*`,
+                `• Ikut Bermain: \`${prefix}ww join\``,
+                `• Mulai Malam Pertama: \`${prefix}ww start\``,
+              ],
+            },
+          ],
+          footer: `Saat permainan berjalan gunakan ${prefix}ww vote <nomor>.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -512,7 +836,12 @@ export async function handleMaxInteractiveGame(
         state.players.push(senderPhone);
         state.alive.push(senderPhone);
       }
-      const msg = `🐺 *${user.pushName}* ikut masuk desa (${state.players.length} pemain).`;
+      const msg = spyCard({
+        title: 'WARGA BARU BERGABUNG',
+        badge: `${state.players.length} PEMAIN`,
+        sections: [{ lines: [`• Pemain: *${user.pushName}* memasuki desa.`] }],
+        footer: `Mulai permainan lewat ${prefix}ww start.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -524,16 +853,49 @@ export async function handleMaxInteractiveGame(
         state!.roles[p] = idx === 0 ? 'WEREWOLF' : idx === 1 ? 'SEER' : 'VILLAGER';
       });
       for (const p of state.players) {
-        await adapter.sendText(p, `🐺 Peran Werewolf kamu adalah: *${state.roles[p]}*!`);
+        await adapter.sendText(
+          p,
+          spyCard({
+            title: 'PERAN WEREWOLF',
+            badge: state.roles[p]!,
+            sections: [{ lines: [`• Peranmu Malam Ini: *${state.roles[p]}*`] }],
+            footer: 'Rahasiakan peranmu hingga waktu voting siang tiba.',
+          }),
+        );
       }
-      const msg = `🌙 *Malam Pertama Werewolf Tiba!* (${state.players.length} warga)\nVoting pagi bisa langsung lewat *${prefix}ww vote <nomor>* atau *${prefix}ww check <nomor>*.`;
+      const msg = spyCard({
+        title: 'Malam Pertama Werewolf Tiba',
+        badge: `${state.players.length} WARGA`,
+        sections: [
+          {
+            lines: [
+              'Semua peran telah dikirim ke DM masing-masing.',
+              `• Terawang Seer: \`${prefix}ww check <nomor>\``,
+              `• Voting Eksekusi: \`${prefix}ww vote <nomor>\``,
+            ],
+          },
+        ],
+        footer: 'Diskusikan kecurigaan dan tangkap Werewolf sebelum warga habis.',
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (sub === 'check' && state.roles[senderPhone] === 'SEER') {
       const target = (args[1] || '').replace(/\D/g, '');
       const role = state.roles[target] ?? 'VILLAGER';
-      const msg = `🔮 Terawangan Seer untuk ${target}: *${role}*`;
+      const msg = spyCard({
+        title: 'TERAWANGAN SEER',
+        badge: role,
+        sections: [
+          {
+            lines: [
+              `• Target: \`${target}\``,
+              `• Hasil Terawangan: *${role}*`,
+            ],
+          },
+        ],
+        footer: 'Gunakan informasi ini secara strategis saat voting.',
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -545,13 +907,34 @@ export async function handleMaxInteractiveGame(
       const wolves = Object.entries(state.roles)
         .filter(([, r]) => r === 'WEREWOLF')
         .map(([p]) => p);
-      const msg = isWolf
-        ? `☀️ *WEREWOLF TERTANGKAP!* ${target} berhasil dieksekusi warga (+350 Points, +90 EXP)!`
-        : `🌕 Warga salah mengeksekusi! Werewolf asli adalah: ${wolves.join(', ') || 'AI Bot'}.`;
+      const msg = spyCard({
+        title: isWolf ? 'WEREWOLF TERTANGKAP' : 'EKSEKUSI MELESET',
+        badge: isWolf ? '+350 PTS' : 'DESA TERANCAM',
+        sections: [
+          {
+            lines: isWolf
+              ? [
+                  `• Target: \`${target}\``,
+                  '• Hasil: *Werewolf Asli* berhasil dieksekusi warga!',
+                  '• Hadiah: *+350 Points* & *+90 EXP*',
+                ]
+              : [
+                  `• Target: \`${target || '-'}\` bukan Werewolf.`,
+                  `• Werewolf Asli: ${wolves.join(', ') || 'AI Bot'}`,
+                ],
+          },
+        ],
+        footer: `Ketik ${prefix}ww start untuk ronde Werewolf berikutnya.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = `🐺 Status Werewolf: ${state.phase} (${state.alive.length} hidup)`;
+    const msg = spyCard({
+      title: 'STATUS WEREWOLF',
+      badge: state.phase,
+      sections: [{ lines: [`• Warga Hidup: *${state.alive.length} pemain*`] }],
+      footer: `Ketik ${prefix}ww vote <nomor> untuk menentukan tersangka.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }

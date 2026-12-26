@@ -50,6 +50,7 @@ async function apiRequest<T>(path: string, init?: RequestInit & { botToken?: str
 
 export interface CommandsResponse {
   total: number;
+  activePrefix?: string;
   cloudApiSupported: number;
   baileysOnly: number;
   items: CommandMetadata[];

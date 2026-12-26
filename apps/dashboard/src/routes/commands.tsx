@@ -53,6 +53,7 @@ function CommandsPage() {
   const { data: auth } = useAuthSessionQuery();
   const isAdmin = Boolean(auth?.isAdmin);
   const { data, isLoading } = useCommandsQuery();
+  const activePrefix = data?.activePrefix || '!';
   const toggleMutation = useToggleCommandMutation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -92,7 +93,7 @@ function CommandsPage() {
     if (!menuPreview.data?.text) return;
     await navigator.clipboard.writeText(menuPreview.data.text);
     setCopied(true);
-    toast.success('Copied exact !menu box output');
+    toast.success(`Copied exact ${activePrefix}menu box output`);
     setTimeout(() => setCopied(false), 1800);
   };
 
@@ -119,12 +120,12 @@ function CommandsPage() {
           <DialogTrigger asChild>
             <Button className="gap-2">
               <Eye className="size-4" />
-              Preview Live !menu Box
+              Preview Live {activePrefix}menu Box
             </Button>
           </DialogTrigger>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
-              <DialogTitle>Live !menu Box Preview</DialogTitle>
+              <DialogTitle>Live {activePrefix}menu Box Preview</DialogTitle>
               <DialogDescription>
                 Generated dynamically from {menuPreview.data?.activeCount ?? data?.total ?? 470}{' '}
                 active commands in the registry.
@@ -252,7 +253,10 @@ function CommandsPage() {
                   >
                     <TableCell className="font-mono text-xs font-semibold text-primary">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span>!{cmd.name}</span>
+                        <span>
+                          {activePrefix}
+                          {cmd.name}
+                        </span>
                         {cmd.minPlan === 'PRO' ? (
                           <Badge className="border-amber-300 bg-amber-500/15 px-1.5 py-0 text-[10px] font-sans text-amber-900">
                             Pro ke atas
@@ -308,7 +312,7 @@ function CommandsPage() {
                               patch: { enabled: checked },
                             })
                           }
-                          aria-label={`Toggle !${cmd.name}`}
+                          aria-label={`Toggle ${activePrefix}${cmd.name}`}
                         />
                       ) : (
                         <Badge
@@ -333,7 +337,9 @@ function CommandsPage() {
             <>
               <SheetHeader>
                 <SheetTitle className="flex items-center gap-2 font-mono">
-                  <Terminal className="size-4 text-primary" />!{selectedCmd.name}
+                  <Terminal className="size-4 text-primary" />
+                  {activePrefix}
+                  {selectedCmd.name}
                 </SheetTitle>
                 <SheetDescription>{selectedCmd.description}</SheetDescription>
               </SheetHeader>
@@ -377,7 +383,9 @@ function CommandsPage() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="public">public (Semua User)</SelectItem>
-                        <SelectItem value="registered">registered (Sudah !register)</SelectItem>
+                        <SelectItem value="registered">
+                          registered (Sudah {activePrefix}register)
+                        </SelectItem>
                         <SelectItem value="premium">premium (PRO / ULTIMATE)</SelectItem>
                         <SelectItem value="owner">owner (Khusus Owner)</SelectItem>
                       </SelectContent>
@@ -393,10 +401,10 @@ function CommandsPage() {
 
                 <div>
                   <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    WhatsApp !menu {selectedCmd.name} Preview
+                    WhatsApp {activePrefix}menu {selectedCmd.name} Preview
                   </p>
                   <pre className="whitespace-pre-wrap rounded-lg border bg-muted/50 p-3 font-mono text-xs leading-relaxed">
-                    {formatCommandDetail(selectedCmd, '!')}
+                    {formatCommandDetail(selectedCmd, activePrefix)}
                   </pre>
                 </div>
               </div>

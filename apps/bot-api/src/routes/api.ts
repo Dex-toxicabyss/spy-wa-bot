@@ -20,6 +20,7 @@ import type {
   MakerQueueController,
 } from '../commands/context.js';
 import type { CommandDispatcher } from '../core/dispatcher.js';
+import { formatWibTime, spyCard } from '../core/formatter.js';
 import {
   extractBotToken,
   requireAdmin,
@@ -140,11 +141,15 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
     };
   });
 
-  // Public 301-Command showcase & live !menu box preview (Opsi 3)
+  // Public 470-Command showcase & live menu box preview (Opsi 3)
   app.get('/api/commands', async () => {
-    const commands = await deps.store.listCommands();
+    const [commands, config] = await Promise.all([
+      deps.store.listCommands(),
+      deps.store.getConfig(),
+    ]);
     return {
       total: commands.length,
+      activePrefix: config.prefix,
       cloudApiSupported: commands.filter((c) => c.cloudApiSupported).length,
       baileysOnly: commands.filter((c) => !c.cloudApiSupported).length,
       items: commands,
@@ -544,8 +549,22 @@ export async function registerApiRoutes(app: FastifyInstance, deps: ApiRouteDeps
           })
           .map((u) => u.phone);
 
+    const config = await deps.store.getConfig();
+    const formattedBroadcast = spyCard({
+      title: `PENGUMUMAN ${config.botName}`,
+      badge: 'RESMI',
+      sections: [
+        {
+          lines: [
+            message,
+            `• Dikirim: ${formatWibTime(new Date(), 'datetime')}`,
+          ],
+        },
+      ],
+      footer: `Pesan resmi dari Dashboard Admin ${config.botName}.`,
+    });
     for (const phone of recipients) {
-      await deps.primaryAdapter.sendText(phone, `📢 *Broadcast SPY:*\n${message}`);
+      await deps.primaryAdapter.sendText(phone, formattedBroadcast);
     }
 
     return {

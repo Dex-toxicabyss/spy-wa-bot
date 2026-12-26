@@ -1,4 +1,5 @@
 import type { Redis } from 'ioredis';
+import { formatNumber, spyCard } from '../core/formatter.js';
 import { GAME_QUESTION_BANKS, type GameQuestion } from '../data/games/questions.js';
 import type { ActiveGameState, BotStore } from '../store/types.js';
 
@@ -149,6 +150,7 @@ export class GameEngine {
   async evaluateGuess(
     phone: string,
     guessText: string,
+    prefix = '!',
   ): Promise<{
     handled: boolean;
     won?: boolean;
@@ -174,11 +176,20 @@ export class GameEngine {
             won: true,
             pointsAwarded: session.rewardPoints * 2,
             expAwarded: session.rewardExp * 2,
-            replyText: [
-              `🎉 *FAMILY 100 SAPU BERSIH!*`,
-              `Jawaban terakhir: *${matched}*`,
-              `Semua ${session.answersPool.length} jawaban ditemukan! +${session.rewardPoints * 2} Points & +${session.rewardExp * 2} EXP.`,
-            ].join('\n'),
+            replyText: spyCard({
+              title: 'FAMILY 100 SAPU BERSIH!',
+              badge: 'MENANG',
+              sections: [
+                {
+                  lines: [
+                    `• Jawaban Terakhir: *${matched}*`,
+                    `• Total Terjawab: *${session.answersPool.length}/${session.answersPool.length}*`,
+                    `• Hadiah: *+${formatNumber(session.rewardPoints * 2)} Points* & *+${formatNumber(session.rewardExp * 2)} EXP*`,
+                  ],
+                },
+              ],
+              footer: `Ketik ${prefix}family100 untuk babak berikutnya.`,
+            }),
           };
         }
         await this.store.updateActiveGame(session);
@@ -191,7 +202,20 @@ export class GameEngine {
           partialFamily100: true,
           pointsAwarded: session.rewardPoints,
           expAwarded: session.rewardExp,
-          replyText: `✅ Benar: *${matched}* (+${session.rewardPoints} Points)! Sisa ${remaining} jawaban lagi.`,
+          replyText: spyCard({
+            title: 'TEBAKAN TEPAT',
+            badge: 'FAMILY 100',
+            sections: [
+              {
+                lines: [
+                  `• Jawaban Ditemukan: *${matched}*`,
+                  `• Hadiah Langsung: *+${formatNumber(session.rewardPoints)} Points*`,
+                  `• Sisa Jawaban: *${remaining} slot* lagi`,
+                ],
+              },
+            ],
+            footer: `Kirim jawaban lain atau ketik ${prefix}nyerah untuk melihat kunci.`,
+          }),
         };
       }
     } else if (isFuzzyMatch(guessText, session.answer)) {
@@ -201,11 +225,19 @@ export class GameEngine {
         won: true,
         pointsAwarded: session.rewardPoints,
         expAwarded: session.rewardExp,
-        replyText: [
-          `🎉 *BENAR!*`,
-          `Jawaban: *${session.answer}*`,
-          `Hadiah: +${session.rewardPoints} Points & +${session.rewardExp} EXP`,
-        ].join('\n'),
+        replyText: spyCard({
+          title: 'JAWABAN BENAR!',
+          badge: session.gameType.toUpperCase(),
+          sections: [
+            {
+              lines: [
+                `• Kunci Jawaban: *${session.answer}*`,
+                `• Hadiah: *+${formatNumber(session.rewardPoints)} Points* & *+${formatNumber(session.rewardExp)} EXP*`,
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}${session.gameType} untuk lanjut bermain.`,
+        }),
       };
     }
 
@@ -215,7 +247,19 @@ export class GameEngine {
       return {
         handled: true,
         won: false,
-        replyText: `❌ Kesempatan habis! Kunci jawaban: *${session.answer}*`,
+        replyText: spyCard({
+          title: 'KESEMPATAN HABIS',
+          badge: session.gameType.toUpperCase(),
+          sections: [
+            {
+              lines: [
+                `Percobaan untuk sesi ini sudah habis.`,
+                `• Kunci Jawaban: *${session.answer}*`,
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}${session.gameType} untuk ronde baru.`,
+        }),
       };
     }
 
@@ -228,7 +272,19 @@ export class GameEngine {
     return {
       handled: true,
       won: false,
-      replyText: `❌ Kurang tepat! Sisa kesempatan: ${session.attemptsLeft}x (ketik *!hint* atau *!nyerah*).`,
+      replyText: spyCard({
+        title: 'TEBAKAN BELUM TEPAT',
+        badge: `${session.attemptsLeft}x SISA`,
+        sections: [
+          {
+            lines: [
+              `• Jawabanmu: "${guessText}"`,
+              `• Sisa Percobaan: *${session.attemptsLeft} kali*`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}hint untuk petunjuk atau ${prefix}nyerah untuk menyerah.`,
+      }),
     };
   }
 }

@@ -1,4 +1,13 @@
-import type { WASocket } from '@whiskeysockets/baileys';
+import type { WASocket } from 'baileys';
+import {
+  checkTwoStepConfirmation,
+  formatNumber,
+  formatWibTime,
+  maskPhone,
+  spyCard,
+  spyEmptyList,
+  spyUsageError,
+} from '../../core/formatter.js';
 import { BaileysAutomationService, type GroupConfigState } from '../../services/baileys-automation-service.js';
 import { unwrapWaMessageContent } from '../../utils/wa-media.js';
 import type { CommandExecutionContext } from '../context.js';
@@ -105,7 +114,7 @@ async function runGroupParticipantAction(
       }
       lastReason = `status ${firstStatus}`;
     } catch (err) {
-      lastReason = err instanceof Error ? err.message : 'gagal request ke WhatsApp';
+      lastReason = err instanceof Error ? err.message : 'kendala permintaan ke WhatsApp';
     }
   }
   return { ok: false, reason: lastReason };
@@ -115,12 +124,23 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   const { command, args, rawArgs, adapter, replyJid, senderPhone, baileysSocket, config } = ctx;
   const targetJid = replyJid ?? senderPhone;
   const name = command.name;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
   const ns = ctx.botId ?? 'main';
   const automation = ctx.automation ?? new BaileysAutomationService(null);
 
   if (!baileysSocket) {
-    const msg = `⚠️ Baileys socket belum terhubung untuk menjalankan *${prefix}${name}*.`;
+    const msg = spyCard({
+      title: 'KONEKSI BAILEYS DIBUTUHKAN',
+      badge: `${prefix}${name}`,
+      sections: [
+        {
+          lines: [
+            `Perintah grup \`${prefix}${name}\` hanya berjalan ketika Baileys adapter terhubung.`,
+          ],
+        },
+      ],
+      footer: 'Tautkan perangkat WhatsApp di menu Dashboard terlebih dahulu.',
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -133,11 +153,35 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       const nextVal = parseToggle(args[0], currentPcEdit);
       rootState.antieditpc = nextVal;
       await automation.persistState(ns);
-      const msg = `✏️ *Anti-Edit Chat Pribadi* sekarang: *${nextVal ? 'AKTIF ✅' : 'NONAKTIF ⛔'}*.`;
+      const msg = spyCard({
+        title: 'ANTI-EDIT CHAT PRIBADI',
+        badge: nextVal ? 'AKTIF' : 'NONAKTIF',
+        sections: [
+          {
+            lines: [
+              `• Status Fitur: *${nextVal ? 'Aktif Memantau' : 'Nonaktif'}*`,
+              `• Waktu: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Ubah status dengan ${prefix}antiedit ${nextVal ? 'off' : 'on'} di DM.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
-    const msg = `👥 Perintah *${prefix}${name}* hanya dapat digunakan di dalam obrolan grup WhatsApp.`;
+    const msg = spyCard({
+      title: 'KHUSUS OBROLAN GRUP',
+      badge: `${prefix}${name}`,
+      sections: [
+        {
+          lines: [
+            `Perintah \`${prefix}${name}\` dirancang untuk obrolan grup WhatsApp.`,
+            '• Ruang Saat Ini: *Chat Pribadi*',
+          ],
+        },
+      ],
+      footer: `Kirim perintah di dalam grup tempat bot bergabung.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -150,7 +194,20 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     const nextVal = parseToggle(args[0], grp[flagSpec.key]);
     grp[flagSpec.key] = nextVal;
     await automation.persistState(ns);
-    const msg = `✅ *${flagSpec.label}* di grup ini sekarang: *${nextVal ? 'AKTIF' : 'NONAKTIF'}*.`;
+    const msg = spyCard({
+      title: 'KEAMANAN & MODERASI GRUP',
+      badge: nextVal ? 'AKTIF' : 'NONAKTIF',
+      sections: [
+        {
+          lines: [
+            `• Fitur: *${flagSpec.label}*`,
+            `• Status Sekarang: *${nextVal ? 'AKTIF' : 'NONAKTIF'}*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}${name} ${nextVal ? 'off' : 'on'} untuk mengganti status.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -158,7 +215,12 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   if (name === 'unmute') {
     grp.mute = false;
     await automation.persistState(ns);
-    const msg = '🔊 Bot diaktifkan kembali untuk seluruh anggota grup.';
+    const msg = spyCard({
+      title: 'BOT DIAKTIFKAN KEMBALI',
+      badge: 'UNMUTE',
+      sections: [{ lines: ['Bot kembali merespon seluruh anggota di grup ini.'] }],
+      footer: `Senyapkan lagi kapan saja dengan ${prefix}mute on.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -169,25 +231,47 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   // 2. Group Metadata & Moderation
   if (name === 'infogc') {
     const admins = meta.participants.filter((p) => p.admin).length;
-    const msg = [
-      `╭───「 INFO GRUP 」`,
-      `│ • Nama: ${meta.subject}`,
-      `│ • ID: ${meta.id}`,
-      `│ • Anggota: ${meta.participants.length} (Admin: ${admins})`,
-      `│ • Welcome: ${grp.welcome ? 'ON' : 'OFF'} | Anti-Link: ${grp.antilink ? 'ON' : 'OFF'}`,
-      `│ • Anti-Delete: ${grp.antidelete ? 'ON' : 'OFF'} | Max Warn: ${grp.maxWarn}`,
-      `│ • Deskripsi: ${(meta.desc ?? '-').slice(0, 120)}`,
-      `╰────────────────────`,
-    ].join('\n');
+    const msg = spyCard({
+      title: 'INFORMASI GRUP',
+      badge: `${formatNumber(meta.participants.length)} ANGGOTA`,
+      sections: [
+        {
+          lines: [
+            `• Nama Grup: *${meta.subject}*`,
+            `• Group JID: \`${meta.id}\``,
+            `• Anggota: *${formatNumber(meta.participants.length)}* (Admin: *${admins}*)`,
+          ],
+        },
+        {
+          heading: 'Konfigurasi Proteksi',
+          lines: [
+            `• Welcome: *${grp.welcome ? 'ON' : 'OFF'}* | Anti-Link: *${grp.antilink ? 'ON' : 'OFF'}*`,
+            `• Anti-Delete: *${grp.antidelete ? 'ON' : 'OFF'}* | Max Warn: *${grp.maxWarn}x*`,
+            `• Deskripsi: ${(meta.desc ?? '-').slice(0, 120)}`,
+          ],
+        },
+      ],
+      footer: `Lihat daftar admin grup dengan ${prefix}cekadmin.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'cekadmin') {
     const admins = meta.participants.filter((p) => p.admin);
-    const msg =
-      `👑 *Admin Grup (${admins.length}):*\n` +
-      admins.map((a) => `• @${extractPhoneDigits(a.id)}`).join('\n');
+    const msg = spyCard({
+      title: 'DAFTAR ADMIN GRUP',
+      badge: `${formatNumber(admins.length)} ADMIN`,
+      sections: [
+        {
+          lines:
+            admins.length > 0
+              ? admins.map((a) => `• @${extractPhoneDigits(a.id)}`)
+              : ['Belum ada data admin terdeteksi.'],
+        },
+      ],
+      footer: `Cek rincian konfigurasi grup lewat ${prefix}infogc.`,
+    });
     await baileysSocket.sendMessage(targetJid, { text: msg, mentions: admins.map((a) => a.id) });
     return 'Daftar admin dikirim';
   }
@@ -196,56 +280,113 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     const text =
       name === 'hidetag' || name === 'totag'
         ? rawArgs.trim() || ctx.quotedText || '📢 Pengumuman grup'
-        : [
-            `📢 *${rawArgs.trim() || 'Tag Semua Anggota'}*`,
-            ...participantJids.map((jid) => `• @${extractPhoneDigits(jid)}`),
-          ].join('\n');
+        : spyCard({
+            title: 'PENGUMUMAN GRUP',
+            badge: `${formatNumber(participantJids.length)} MENTION`,
+            sections: [
+              {
+                lines: [
+                  rawArgs.trim() || 'Perhatian seluruh anggota grup!',
+                  ...participantJids.map((jid) => `• @${extractPhoneDigits(jid)}`),
+                ],
+              },
+            ],
+            footer: `Tag seluruh anggota oleh admin grup.`,
+          });
     await baileysSocket.sendMessage(targetJid, { text, mentions: participantJids });
     return `${name} dikirim ke ${participantJids.length} anggota`;
   }
 
   if (name === 'linkgc') {
     const code = await baileysSocket.groupInviteCode(targetJid);
-    const msg = `🔗 Tautan undangan grup:\nhttps://chat.whatsapp.com/${code}`;
+    const msg = spyCard({
+      title: 'TAUTAN UNDANGAN GRUP',
+      badge: 'INVITE LINK',
+      sections: [{ lines: [`https://chat.whatsapp.com/${code}`] }],
+      footer: `Reset tautan undangan kapan saja lewat ${prefix}revoke.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'revoke') {
     const code = await baileysSocket.groupRevokeInvite(targetJid);
-    const msg = `♻️ Tautan grup direset:\nhttps://chat.whatsapp.com/${code}`;
+    const msg = spyCard({
+      title: 'TAUTAN UNDANGAN DIRESET',
+      badge: 'TAUTAN BARU',
+      sections: [{ lines: [`https://chat.whatsapp.com/${code}`] }],
+      footer: 'Tautan undangan sebelumnya kini sudah tidak berlaku lagi.',
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'setnamegc') {
     if (!rawArgs.trim()) {
-      const msg = `Gunakan: *${prefix}setnamegc <nama grup baru>*`;
+      const msg = spyUsageError({
+        command: 'setnamegc',
+        prefix,
+        reason: 'Nama baru untuk subjek grup WhatsApp belum dimasukkan.',
+        usage: `${prefix}setnamegc <nama_grup_baru>`,
+        examples: [
+          `${prefix}setnamegc Komunitas SPY Bot`,
+          `${prefix}setnamegc Tim Engineering 2026`,
+        ],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     await baileysSocket.groupUpdateSubject(targetJid, rawArgs.trim());
-    const msg = `✅ Nama grup diubah menjadi *${rawArgs.trim()}*.`;
+    const msg = spyCard({
+      title: 'NAMA GRUP DIPERBARUI',
+      badge: 'TERSIMPAN',
+      sections: [{ lines: [`• Nama Baru: *${rawArgs.trim()}*`] }],
+      footer: `Diperbarui pada ${formatWibTime()}.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'setdesc') {
     await baileysSocket.groupUpdateDescription(targetJid, rawArgs.trim());
-    const msg = '✅ Deskripsi grup diperbarui.';
+    const msg = spyCard({
+      title: 'DESKRIPSI GRUP DIPERBARUI',
+      badge: 'TERSIMPAN',
+      sections: [
+        {
+          lines: [
+            rawArgs.trim()
+              ? `• Deskripsi Baru: "${rawArgs.trim().slice(0, 140)}"`
+              : '• Deskripsi grup dikosongkan.',
+          ],
+        },
+      ],
+      footer: `Cek info terbaru grup melalui ${prefix}infogc.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'setppgc') {
     if (!ctx.mediaBase64) {
-      const msg = `Kirim gambar dengan caption *${prefix}setppgc* untuk mengganti ikon grup.`;
+      const msg = spyUsageError({
+        command: 'setppgc',
+        prefix,
+        reason: 'Belum ada lampiran foto untuk dijadikan ikon profil grup.',
+        usage: `Kirim gambar dengan caption ${prefix}setppgc`,
+        examples: [`${prefix}setppgc (kirim bersama foto)`, `${prefix}infogc`],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const clean = ctx.mediaBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
     await baileysSocket.updateProfilePicture(targetJid, Buffer.from(clean, 'base64'));
-    const msg = '🖼️ Foto profil grup berhasil diganti.';
+    const msg = spyCard({
+      title: 'IKON GRUP DIPERBARUI',
+      badge: 'FOTO BARU',
+      sections: [{ lines: [`Foto profil grup *${meta.subject}* telah diganti.`] }],
+      footer: `Diperbarui pada ${formatWibTime()}.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -255,8 +396,21 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       targetJid,
       name === 'open' ? 'not_announcement' : 'announcement',
     );
-    const msg =
-      name === 'open' ? '🔓 Grup dibuka untuk semua anggota.' : '🔒 Grup ditutup (hanya admin).';
+    const msg = spyCard({
+      title: name === 'open' ? 'GRUP DIBUKA' : 'GRUP DITUTUP',
+      badge: name.toUpperCase(),
+      sections: [
+        {
+          lines: [
+            name === 'open'
+              ? 'Semua anggota kini diizinkan mengirim pesan ke obrolan grup.'
+              : 'Pengiriman pesan dibatasi sementara khusus untuk Admin Grup.',
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: `Ubah status kembali dengan ${prefix}${name === 'open' ? 'close' : 'open'}.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -264,11 +418,38 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   if (name === 'kick' || name === 'add' || name === 'promote' || name === 'demote') {
     const quotedCtx = getQuotedContext(ctx);
     const hintJid = quotedCtx?.mentionedJid?.[0] ?? quotedCtx?.participant ?? null;
-    const targetDigits = extractPhoneDigits(args[0] || hintJid || '');
+    const gate =
+      name === 'add'
+        ? checkTwoStepConfirmation({
+            scopeKey: `${ns}:${targetJid}:${senderPhone}`,
+            command: 'add',
+            prefix,
+            args,
+            title: 'KONFIRMASI TAMBAH ANGGOTA',
+            impactSummary:
+              'Mengundang/menambahkan nomor secara langsung memiliki risiko pembatasan spam akun WhatsApp.',
+            riskLevel: 'HIGH',
+          })
+        : { confirmed: true, cleanArgs: args, cleanRawArgs: rawArgs };
+
+    const targetDigits = extractPhoneDigits(gate.cleanArgs[0] || hintJid || '');
     if (targetDigits.length < 7) {
-      const msg = `Gunakan: *${prefix}${name} 628xxxxxxxxxx* (atau reply/@mention target)`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Target anggota (@mention, nomor WA, atau balas pesan target) belum ditentukan.',
+        usage: `${prefix}${name} <@user|nomor_wa>`,
+        examples: [
+          `${prefix}${name} 6285711223344`,
+          `${prefix}${name} @member`,
+        ],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
+    }
+    if (!gate.confirmed) {
+      await adapter.sendText(targetJid, gate.promptCard!);
+      return gate.promptCard!;
     }
     const action = name === 'kick' ? 'remove' : name;
     const result = await runGroupParticipantAction(
@@ -279,14 +460,63 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       hintJid,
     );
     const msg = result.ok
-      ? `✅ Aksi grup *${name}* berhasil dijalankan untuk ${targetDigits}.`
-      : `⚠️ Aksi grup *${name}* untuk ${targetDigits} gagal (${result.reason}).`;
+      ? spyCard({
+          title: `MODERASI GRUP • ${name.toUpperCase()}`,
+          badge: 'SELESAI',
+          sections: [
+            {
+              lines: [
+                `• Target: \`${maskPhone(targetDigits)}\``,
+                `• Aksi: *${name.toUpperCase()}* selesai dijalankan.`,
+                `• Waktu: ${formatWibTime()}`,
+              ],
+            },
+          ],
+          footer: `Cek daftar anggota terkini lewat ${prefix}infogc.`,
+        })
+      : spyCard({
+          title: `AKSI GRUP TERTAHAN`,
+          badge: `${prefix}${name}`,
+          sections: [
+            {
+              lines: [
+                `• Target: \`${maskPhone(targetDigits)}\``,
+                `• Kendala: ${result.reason ?? 'Bot perlu hak Admin Grup atau nomor memblokir undangan.'}`,
+              ],
+            },
+          ],
+          footer:
+            name === 'add'
+              ? `Gunakan ${prefix}linkgc agar calon anggota bergabung lewat tautan resmi.`
+              : 'Pastikan bot sudah diangkat menjadi Admin Grup.',
+        });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'kickme') {
-    await adapter.sendText(targetJid, `👋 Mengeluarkan @${senderPhone} sesuai permintaan.`);
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${targetJid}:${senderPhone}`,
+      command: 'kickme',
+      prefix,
+      args,
+      title: 'KONFIRMASI KELUAR MANDIRI',
+      impactSummary: `Kamu (@${senderPhone}) akan dikeluarkan langsung dari grup *${meta.subject}*.`,
+      riskLevel: 'MEDIUM',
+    });
+    if (!gate.confirmed) {
+      await adapter.sendText(targetJid, gate.promptCard!);
+      return gate.promptCard!;
+    }
+    await adapter.sendText(
+      targetJid,
+      spyCard({
+        title: 'KELUAR ATAS PERMINTAAN SENDIRI',
+        badge: maskPhone(senderPhone),
+        sections: [{ lines: [`• Anggota: @${senderPhone}`, `• Grup: *${meta.subject}*`] }],
+        footer: 'Sampai jumpa kembali di lain kesempatan.',
+      }),
+    );
     await runGroupParticipantAction(
       baileysSocket,
       targetJid,
@@ -308,7 +538,12 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       if (targets.length > 0) {
         await baileysSocket.groupRequestParticipantsUpdate(targetJid, targets, 'approve');
       }
-      const msg = `✅ Menyetujui *${targets.length}* permintaan bergabung.`;
+      const msg = spyCard({
+        title: 'PERMINTAAN JOIN DISETUJUI',
+        badge: `${formatNumber(targets.length)} CALON`,
+        sections: [{ lines: [`• Disetujui: *${formatNumber(targets.length)} permintaan*`] }],
+        footer: `Periksa sisa antrean dengan ${prefix}reqjoin.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -319,14 +554,34 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       if (targets.length > 0) {
         await baileysSocket.groupRequestParticipantsUpdate(targetJid, targets, 'reject');
       }
-      const msg = `❌ Menolak *${targets.length}* permintaan bergabung.`;
+      const msg = spyCard({
+        title: 'PERMINTAAN JOIN DITOLAK',
+        badge: `${formatNumber(targets.length)} CALON`,
+        sections: [{ lines: [`• Ditolak: *${formatNumber(targets.length)} permintaan*`] }],
+        footer: `Periksa antrean terbaru lewat ${prefix}reqjoin.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
-    const msg =
-      pendingJids.length === 0
-        ? 'Tidak ada permintaan bergabung ke grup saat ini.'
-        : `📩 *Permintaan Join (${pendingJids.length}):*\n${pendingJids.map((j) => `• ${extractPhoneDigits(j)}`).join('\n')}\n\nKetik *${prefix}reqjoin acc* atau *${prefix}reqjoin reject*.`;
+    if (pendingJids.length === 0) {
+      const msg = spyEmptyList({
+        title: 'PERMINTAAN GABUNG GRUP',
+        description: 'Tidak ada antrean permintaan bergabung yang menunggu persetujuan admin.',
+        nextCommand: `${prefix}infogc`,
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'ANTREAN PERMINTAAN JOIN',
+      badge: `${formatNumber(pendingJids.length)} CALON`,
+      sections: [
+        {
+          lines: pendingJids.map((j) => `• \`${extractPhoneDigits(j)}\``),
+        },
+      ],
+      footer: `Ketik ${prefix}reqjoin acc untuk terima atau ${prefix}reqjoin reject untuk tolak.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -337,7 +592,16 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       .map((s) => s.trim())
       .filter(Boolean);
     if (parts.length < 3) {
-      const msg = `Gunakan: *${prefix}poll Pertanyaan|Opsi 1|Opsi 2*`;
+      const msg = spyUsageError({
+        command: 'poll',
+        prefix,
+        reason: 'Jajak pendapat memerlukan 1 judul pertanyaan dan minimal 2 pilihan.',
+        usage: `${prefix}poll <Judul>|<Opsi 1>|<Opsi 2>`,
+        examples: [
+          `${prefix}poll Jadwal Mabar|Malam Ini|Besok Malam`,
+          `${prefix}poll Menu Bukber|Sate|Bakso|Soto`,
+        ],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -350,7 +614,13 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   if (name === 'delete' || name === 'pin' || name === 'unpin') {
     const quoted = getQuotedContext(ctx);
     if (!quoted?.stanzaId) {
-      const msg = `Balas pesan target lalu ketik *${prefix}${name}*.`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Belum ada pesan yang dibalas (reply) sebagai target perintah.',
+        usage: `Balas pesan target lalu ketik ${prefix}${name}`,
+        examples: [`${prefix}${name} (reply pesan target)`, `${prefix}infogc`],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -376,30 +646,88 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     if (name === 'setmaxwarn') {
       grp.maxWarn = Math.max(1, Math.min(20, Number.parseInt(args[0] || '3', 10) || 3));
       await automation.persistState(ns);
-      const msg = `⚖️ Batas maksimal peringatan grup diatur ke *${grp.maxWarn}x* sebelum auto-kick.`;
+      const msg = spyCard({
+        title: 'BATAS WARN DIPERBARUI',
+        badge: `${grp.maxWarn}x MAX`,
+        sections: [
+          {
+            lines: [
+              `• Batas Auto-Kick: *${grp.maxWarn} kali peringatan*`,
+              `• Grup: *${meta.subject}*`,
+            ],
+          },
+        ],
+        footer: `Pantau daftar anggota yang sudah kena warn lewat ${prefix}listwarn.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'cekwarn') {
       const target = extractPhoneDigits(args[0] || senderPhone) || senderPhone;
       const count = grp.warnings[target] ?? 0;
-      const msg = `⚠️ Peringatan *@${target}*: *${count}/${grp.maxWarn}*.`;
+      const msg = spyCard({
+        title: 'CEK SKOR WARN',
+        badge: `${count}/${grp.maxWarn}`,
+        sections: [
+          {
+            lines: [
+              `• Anggota: @${target}`,
+              `• Akumulasi Peringatan: *${count}/${grp.maxWarn}*`,
+            ],
+          },
+        ],
+        footer: `Kurangi peringatan dengan ${prefix}unwarn @user.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'listwarn') {
       const entries = Object.entries(grp.warnings).filter(([, c]) => c > 0);
-      const msg =
-        entries.length === 0
-          ? 'Tidak ada anggota grup dengan catatan peringatan.'
-          : `⚠️ *Daftar Peringatan (${entries.length}):*\n${entries.map(([p, c]) => `• @${p}: ${c}/${grp.maxWarn}`).join('\n')}`;
+      if (entries.length === 0) {
+        const msg = spyEmptyList({
+          title: 'DAFTAR PERINGATAN GRUP',
+          description: 'Tidak ada anggota grup yang sedang memiliki catatan peringatan (Warn).',
+          nextCommand: `${prefix}setmaxwarn 3`,
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'DAFTAR PERINGATAN GRUP',
+        badge: `${formatNumber(entries.length)} ANGGOTA`,
+        sections: [
+          {
+            lines: entries.map(([p, c]) => `• @${p}: *${c}/${grp.maxWarn}* warn`),
+          },
+        ],
+        footer: `Reset semua peringatan lewat ${prefix}unwarn all.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'unwarn' && (args[0] || '').toLowerCase() === 'all') {
+      const warnedCount = Object.values(grp.warnings).filter((c) => c > 0).length;
+      const gate = checkTwoStepConfirmation({
+        scopeKey: `${ns}:${targetJid}:${senderPhone}`,
+        command: 'unwarn',
+        prefix,
+        args,
+        title: 'KONFIRMASI RESET SEMUA WARN',
+        impactSummary: `Seluruh catatan peringatan (*${formatNumber(warnedCount)} anggota*) di grup ini akan dinolkan.`,
+        riskLevel: 'MEDIUM',
+      });
+      if (!gate.confirmed) {
+        await adapter.sendText(targetJid, gate.promptCard!);
+        return gate.promptCard!;
+      }
       grp.warnings = {};
       await automation.persistState(ns);
-      const msg = '♻️ Semua peringatan anggota grup direset ke 0.';
+      const msg = spyCard({
+        title: 'SEMUA WARN DIRESET',
+        badge: `${formatNumber(warnedCount)} ANGGOTA`,
+        sections: [{ lines: [`Catatan peringatan seluruh anggota dikembalikan ke *0/${grp.maxWarn}*.`] }],
+        footer: `Cek daftar terkini melalui ${prefix}listwarn.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -407,15 +735,37 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     const hintJid = quotedCtx?.mentionedJid?.[0] ?? quotedCtx?.participant ?? null;
     const target = extractPhoneDigits(args[0] || hintJid || '');
     if (target.length < 7) {
-      const msg = `Gunakan: *${prefix}${name} @user*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Anggota target belum dipilih via @mention, nomor WA, atau balas pesan.',
+        usage: `${prefix}${name} <@user|nomor_wa>`,
+        examples: [
+          `${prefix}${name} @anggota`,
+          name === 'unwarn' ? `${prefix}unwarn all` : `${prefix}listwarn`,
+        ],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'unwarn') {
-      const next = Math.max(0, (grp.warnings[target] ?? 0) - 1);
+      const prev = grp.warnings[target] ?? 0;
+      const next = Math.max(0, prev - 1);
       grp.warnings[target] = next;
       await automation.persistState(ns);
-      const msg = `✅ Peringatan @${target} dikurangi menjadi *${next}/${grp.maxWarn}*.`;
+      const msg = spyCard({
+        title: 'PERINGATAN DIKURANGI',
+        badge: `${next}/${grp.maxWarn}`,
+        sections: [
+          {
+            lines: [
+              `• Target: @${target}`,
+              `• Skor Warn: ${prev} → *${next}/${grp.maxWarn}*`,
+            ],
+          },
+        ],
+        footer: `Cek seluruh peringatan grup melalui ${prefix}listwarn.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -432,26 +782,83 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
         hintJid,
       );
       const msg = result.ok
-        ? `🚫 @${target} mencapai batas *${next}/${grp.maxWarn}* warn dan dikeluarkan.`
-        : `⚠️ @${target} mencapai batas *${next}/${grp.maxWarn}* warn, namun gagal kick (${result.reason}).`;
+        ? spyCard({
+            title: 'BATAS WARN • KICK OTOMATIS',
+            badge: `WARN ${next}/${grp.maxWarn}`,
+            sections: [
+              {
+                lines: [
+                  `• Target: @${target}`,
+                  `• Akumulasi: *${next}/${grp.maxWarn}* (Maksimal Tercapai)`,
+                  '• Tindakan: Anggota dikeluarkan dari grup.',
+                ],
+              },
+            ],
+            footer: 'Patuhi tata tertib grup untuk menghindari tindakan otomatis.',
+          })
+        : spyCard({
+            title: 'BATAS WARN TERCAPAI',
+            badge: `WARN ${next}/${grp.maxWarn}`,
+            sections: [
+              {
+                lines: [
+                  `• Target: @${target}`,
+                  `• Status: Mencapai batas *${next}/${grp.maxWarn}*, namun penindakan tertahan (${result.reason}).`,
+                ],
+              },
+            ],
+            footer: 'Pastikan bot berstatus Admin Grup agar kick otomatis berjalan.',
+          });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     await automation.persistState(ns);
-    const msg = `⚠️ @${target} diberi peringatan (*${next}/${grp.maxWarn}*).`;
+    const msg = spyCard({
+      title: 'PERINGATAN DIBERIKAN',
+      badge: `WARN ${next}/${grp.maxWarn}`,
+      sections: [
+        {
+          lines: [
+            `• Anggota: @${target}`,
+            `• Akumulasi Saat Ini: *${next}/${grp.maxWarn}*`,
+          ],
+        },
+      ],
+      footer: `Jika mencapai ${grp.maxWarn} warn, anggota akan dikeluarkan otomatis.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'addbadword' || name === 'delbadword' || name === 'listbadword') {
     if (name === 'listbadword') {
-      const msg = `🤬 *Kata Terlarang (${grp.badwords.length}):*\n${grp.badwords.join(', ') || '-'}`;
+      if (grp.badwords.length === 0) {
+        const msg = spyEmptyList({
+          title: 'DAFTAR KATA TERLARANG',
+          description: 'Belum ada kata terlarang yang didaftarkan pada filter antibadword grup ini.',
+          nextCommand: `${prefix}addbadword kata_kasar`,
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'DAFTAR KATA TERLARANG',
+        badge: `${formatNumber(grp.badwords.length)} KATA`,
+        sections: [{ lines: [grp.badwords.map((w) => `\`${w}\``).join(', ')] }],
+        footer: `Hapus kata dari daftar lewat ${prefix}delbadword <kata>.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const word = rawArgs.trim().toLowerCase();
     if (!word) {
-      const msg = `Gunakan: *${prefix}${name} <kata>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Kata yang ingin ditambahkan atau dihapus dari filter badword belum diisi.',
+        usage: `${prefix}${name} <kata>`,
+        examples: [`${prefix}${name} spammer`, `${prefix}listbadword`],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -461,7 +868,19 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       grp.badwords = grp.badwords.filter((w) => w !== word);
     }
     await automation.persistState(ns);
-    const msg = `✅ Daftar badword diperbarui (Total: ${grp.badwords.length} kata).`;
+    const msg = spyCard({
+      title: 'FILTER BADWORD DIPERBARUI',
+      badge: `${formatNumber(grp.badwords.length)} KATA`,
+      sections: [
+        {
+          lines: [
+            `• Kata: \`${word}\` (${name === 'addbadword' ? 'Ditambahkan' : 'Dihapus'})`,
+            `• Total Daftar: *${formatNumber(grp.badwords.length)} kata*`,
+          ],
+        },
+      ],
+      footer: `Pastikan filter aktif melalui ${prefix}antibadword on.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -470,23 +889,62 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     const arr = name === 'blacklist' ? grp.blacklist : grp.whitelistkudeta;
     const sub = (args[0] || 'list').toLowerCase();
     const digits = extractPhoneDigits(args[1] || args[0] || '');
+    const titleLabel = name === 'blacklist' ? 'BLACKLIST GRUP' : 'WHITELIST ANTI-KUDETA';
     if (sub === 'del' || sub === 'remove') {
       const next = arr.filter((p) => p !== digits);
       if (name === 'blacklist') grp.blacklist = next;
       else grp.whitelistkudeta = next;
       await automation.persistState(ns);
-      const msg = `✅ ${digits} dihapus dari *${name}*.`;
+      const msg = spyCard({
+        title: `${titleLabel} DIPERBARUI`,
+        badge: 'DIHAPUS',
+        sections: [
+          {
+            lines: [
+              `• Nomor Dihapus: \`${digits || '-'}\``,
+              `• Sisa Entri: *${formatNumber(next.length)}*`,
+            ],
+          },
+        ],
+        footer: `Cek daftar terkini dengan ${prefix}${name}.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (digits.length >= 7) {
       if (!arr.includes(digits)) arr.push(digits);
       await automation.persistState(ns);
-      const msg = `✅ ${digits} ditambahkan ke *${name}* grup ini.`;
+      const msg = spyCard({
+        title: `${titleLabel} DIPERBARUI`,
+        badge: 'DITAMBAH',
+        sections: [
+          {
+            lines: [
+              `• Nomor Ditambahkan: \`${maskPhone(digits)}\``,
+              `• Total Entri: *${formatNumber(arr.length)}*`,
+            ],
+          },
+        ],
+        footer: `Lihat seluruh entri lewat ${prefix}${name}.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
-    const msg = `📋 *${name} (${arr.length}):*\n${arr.map((p) => `• ${p}`).join('\n') || 'Kosong'}`;
+    if (arr.length === 0) {
+      const msg = spyEmptyList({
+        title: titleLabel,
+        description: `Belum ada nomor yang tercatat pada ${titleLabel.toLowerCase()} untuk grup ini.`,
+        nextCommand: `${prefix}${name} add 628xxx`,
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: titleLabel,
+      badge: `${formatNumber(arr.length)} NOMOR`,
+      sections: [{ lines: arr.map((p) => `• \`${p}\``) }],
+      footer: `Hapus entri kapan saja dengan ${prefix}${name} del <nomor>.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -497,8 +955,18 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     await automation.persistState(ns);
     const msg =
       name === 'setrules'
-        ? `📜 Peraturan grup disimpan:\n${grp.rules}`
-        : '🗑️ Peraturan khusus grup dihapus.';
+        ? spyCard({
+            title: 'PERATURAN GRUP DISIMPAN',
+            badge: 'RULES',
+            sections: [{ lines: [grp.rules || '(Teks aturan kosong)'] }],
+            footer: `Hapus peraturan kapan saja lewat ${prefix}delrules.`,
+          })
+        : spyCard({
+            title: 'PERATURAN GRUP DIHAPUS',
+            badge: 'KOSONG',
+            sections: [{ lines: ['Aturan khusus grup telah dibersihkan.'] }],
+            footer: `Tetapkan aturan baru via ${prefix}setrules <teks>.`,
+          });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -512,7 +980,21 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       grp.byeMsg = rawArgs.trim() || grp.byeMsg;
     }
     await automation.persistState(ns);
-    const msg = `✅ Konfigurasi *!${name}* diperbarui.`;
+    const msg = spyCard({
+      title: 'TEMPLAT GRUP DIPERBARUI',
+      badge: `${prefix}${name}`,
+      sections: [
+        {
+          lines: [
+            `• Pengaturan: \`${prefix}${name}\` telah disimpan.`,
+            name === 'setwelcometype'
+              ? `• Tipe Tampilan: *${grp.welcomeType.toUpperCase()}*`
+              : `• Variabel Didukung: \`@user\`, \`@group\``,
+          ],
+        },
+      ],
+      footer: `Pastikan fitur aktif melalui ${prefix}welcome on atau ${prefix}goodbye on.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -521,7 +1003,20 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     const reason = rawArgs.trim() || 'Sedang sibuk';
     rootState.afkUsers[senderPhone] = { reason, since: Date.now() };
     await automation.persistState(ns);
-    const msg = `💤 *${ctx.senderName}* kini berstatus AFK: "${reason}".`;
+    const msg = spyCard({
+      title: 'MODE AFK AKTIF',
+      badge: ctx.senderName,
+      sections: [
+        {
+          lines: [
+            `• Pengguna: *${ctx.senderName}*`,
+            `• Alasan: "${reason}"`,
+            `• Mulai Sejak: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Status AFK otomatis nonaktif saat kamu mengirim pesan kembali.',
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -534,78 +1029,202 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     const key = rawKey.trim().toLowerCase();
     const reply = rawReply.trim();
     if (!key || !reply) {
-      const msg = `Gunakan: *${prefix}${name} <kata_kunci>|<balasan>* (atau reply pesan target).`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Kata kunci atau isi balasan list dengan pemisah "|" belum lengkap.',
+        usage: `${prefix}${name} <kata_kunci>|<isi_balasan>`,
+        examples: [
+          `${prefix}${name} rekening|BCA 1234567890 a/n Toko SPY`,
+          `${prefix}${name} pricelist|Paket A 50k • Paket B 100k`,
+        ],
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     grp.listRespon[key] = reply;
     await automation.persistState(ns);
-    const msg = `✅ List auto-reply *"${key}"* ${name === 'updatelist' ? 'diperbarui' : 'ditambahkan'}.`;
+    const msg = spyCard({
+      title: name === 'updatelist' ? 'LIST GRUP DIPERBARUI' : 'LIST GRUP DITAMBAHKAN',
+      badge: key.slice(0, 18),
+      sections: [
+        {
+          lines: [
+            `• Kata Kunci: *"${key}"*`,
+            `• Isi Balasan: "${reply.slice(0, 120)}"`,
+          ],
+        },
+      ],
+      footer: `Lihat seluruh daftar list lewat ${prefix}list.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'dellist' || name === 'resetlist' || name === 'list') {
     if (name === 'resetlist') {
+      const count = Object.keys(grp.listRespon).length;
+      const gate = checkTwoStepConfirmation({
+        scopeKey: `${ns}:${targetJid}:${senderPhone}`,
+        command: 'resetlist',
+        prefix,
+        args,
+        title: 'KONFIRMASI HAPUS SEMUA LIST',
+        impactSummary: `*${formatNumber(count)} entri auto-reply* di grup ini akan dihapus permanen.`,
+        riskLevel: 'HIGH',
+      });
+      if (!gate.confirmed) {
+        await adapter.sendText(targetJid, gate.promptCard!);
+        return gate.promptCard!;
+      }
       grp.listRespon = {};
       await automation.persistState(ns);
-      const msg = '🗑️ Seluruh list balasan grup dihapus.';
+      const msg = spyCard({
+        title: 'SEMUA LIST DIHAPUS',
+        badge: `${formatNumber(count)} ITEM`,
+        sections: [{ lines: [`Seluruh *${formatNumber(count)} entri list* di grup ini dikosongkan.`] }],
+        footer: `Tambah item baru lewat ${prefix}addlist kunci|balasan.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'dellist') {
       const k = rawArgs.trim().toLowerCase();
+      if (!k) {
+        const msg = spyUsageError({
+          command: 'dellist',
+          prefix,
+          reason: 'Nama kata kunci list yang akan dihapus belum diisi.',
+          usage: `${prefix}dellist <kata_kunci>`,
+          examples: [`${prefix}dellist rekening`, `${prefix}list`],
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
       delete grp.listRespon[k];
       await automation.persistState(ns);
-      const msg = `🗑️ List *"${k}"* dihapus.`;
+      const msg = spyCard({
+        title: 'LIST DIHAPUS',
+        badge: k.slice(0, 16),
+        sections: [{ lines: [`Kata kunci *"${k}"* dihapus dari daftar balasan grup.`] }],
+        footer: `Cek sisa daftar list melalui ${prefix}list.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const keys = Object.keys(grp.listRespon);
-    const msg =
-      keys.length === 0
-        ? `Daftar list grup masih kosong. Tambah dengan *${prefix}addlist kata|balasan*.`
-        : `📋 *Daftar List Grup (${keys.length}):*\n${keys.map((k, i) => `${i + 1}. ${k}`).join('\n')}`;
+    if (keys.length === 0) {
+      const msg = spyEmptyList({
+        title: 'DAFTAR LIST GRUP',
+        description: 'Grup ini belum memiliki kata kunci auto-reply store.',
+        nextCommand: `${prefix}addlist katalog|Ketik order untuk pemesanan.`,
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'DAFTAR LIST GRUP',
+      badge: `${formatNumber(keys.length)} ITEM`,
+      sections: [{ lines: keys.map((k, i) => `${i + 1}. \`${k}\``) }],
+      footer: `Ketik kata kunci persis di chat atau tambah item baru lewat ${prefix}addlist.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
-  // 6. Tag Groups (!settag, !deltag, !listtag, !tag)
+  // 6. Tag Groups
   if (name === 'settag' || name === 'deltag' || name === 'listtag' || name === 'tag') {
     if (name === 'listtag') {
       const entries = Object.entries(grp.tagGroups);
-      const msg =
-        entries.length === 0
-          ? `Belum ada grup tag. Buat: *${prefix}settag tim 628xxx 628yyy*`
-          : `🏷️ *Tag Groups:*\n${entries.map(([k, list]) => `• *${k}* (${list.length} orang)`).join('\n')}`;
+      if (entries.length === 0) {
+        const msg = spyEmptyList({
+          title: 'KELOMPOK TAG GRUP',
+          description: 'Belum ada preset kelompok tag anggota di grup ini.',
+          nextCommand: `${prefix}settag tim 62812xxxx 62857xxxx`,
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'KELOMPOK TAG GRUP',
+        badge: `${formatNumber(entries.length)} PRESET`,
+        sections: [
+          {
+            lines: entries.map(
+              ([k, list]) => `• \`${k}\` (*${formatNumber(list.length)} anggota*)`,
+            ),
+          },
+        ],
+        footer: `Panggil kelompok tag dengan ${prefix}tag <nama_preset>.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const tagName = (args[0] || '').toLowerCase();
     if (name === 'deltag') {
+      if (!tagName) {
+        const msg = spyUsageError({
+          command: 'deltag',
+          prefix,
+          reason: 'Nama kelompok tag yang ingin dihapus belum diisi.',
+          usage: `${prefix}deltag <nama_preset>`,
+          examples: [`${prefix}deltag tim`, `${prefix}listtag`],
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
       delete grp.tagGroups[tagName];
       await automation.persistState(ns);
-      const msg = `🗑️ Kelompok tag *${tagName}* dihapus.`;
+      const msg = spyCard({
+        title: 'KELOMPOK TAG DIHAPUS',
+        badge: tagName,
+        sections: [{ lines: [`Preset tag \`${tagName}\` telah dihapus.`] }],
+        footer: `Lihat preset aktif tersisa lewat ${prefix}listtag.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'settag') {
       const nums = args.slice(1).map(extractPhoneDigits).filter((d) => d.length >= 7);
       if (!tagName || nums.length === 0) {
-        const msg = `Gunakan: *${prefix}settag <nama> <628xxx> [628yyy...]*`;
+        const msg = spyUsageError({
+          command: 'settag',
+          prefix,
+          reason: 'Nama kelompok tag atau daftar nomor anggota tidak lengkap.',
+          usage: `${prefix}settag <nama> <628xxx> [628yyy...]`,
+          examples: [
+            `${prefix}settag admin 6281234567890 6285711223344`,
+            `${prefix}listtag`,
+          ],
+        });
         await adapter.sendText(targetJid, msg);
         return msg;
       }
       grp.tagGroups[tagName] = nums.map((n) => `${n}@s.whatsapp.net`);
       await automation.persistState(ns);
-      const msg = `🏷️ Tag group *${tagName}* disimpan (${nums.length} anggota).`;
+      const msg = spyCard({
+        title: 'KELOMPOK TAG DISIMPAN',
+        badge: tagName.toUpperCase(),
+        sections: [
+          {
+            lines: [
+              `• Preset: \`${tagName}\``,
+              `• Jumlah Anggota: *${formatNumber(nums.length)} orang*`,
+            ],
+          },
+        ],
+        footer: `Mention cepat seluruh anggota preset via ${prefix}tag ${tagName}.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const targets = grp.tagGroups[tagName] ?? participantJids;
-    const msg =
-      `🏷️ *Tag ${tagName || 'Semua'}:*\n` +
-      targets.map((j) => `@${extractPhoneDigits(j)}`).join(' ');
+    const msg = spyCard({
+      title: `TAG ${tagName ? tagName.toUpperCase() : 'SEMUA ANGGOTA'}`,
+      badge: `${formatNumber(targets.length)} ORANG`,
+      sections: [{ lines: [targets.map((j) => `@${extractPhoneDigits(j)}`).join(' ')] }],
+      footer: `Kelola preset tag dengan ${prefix}settag atau ${prefix}listtag.`,
+    });
     await baileysSocket.sendMessage(targetJid, { text: msg, mentions: targets });
     return `Tag ${targets.length} anggota`;
   }
@@ -619,10 +1238,23 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     name === 'tagbelumabsen'
   ) {
     if (name === 'mulaiabsen') {
-      grp.absenTitle = rawArgs.trim() || `Absen ${new Date().toLocaleDateString('id-ID')}`;
+      grp.absenTitle =
+        rawArgs.trim() || `Absen ${formatWibTime(new Date(), 'datetime')}`;
       grp.absenUsers = [];
       await automation.persistState(ns);
-      const msg = `📝 *Sesi Absen Dimulai:* ${grp.absenTitle}\nKetik *${prefix}absen* untuk mencatat kehadiranmu.`;
+      const msg = spyCard({
+        title: 'SESI ABSENSI DIBUKA',
+        badge: 'AKTIF',
+        sections: [
+          {
+            lines: [
+              `• Judul Sesi: *${grp.absenTitle}*`,
+              `• Waktu Buka: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}absen untuk mencatat kehadiranmu sekarang.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -630,12 +1262,21 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       grp.absenTitle = null;
       grp.absenUsers = [];
       await automation.persistState(ns);
-      const msg = '🗑️ Sesi absen grup ditutup & dihapus.';
+      const msg = spyCard({
+        title: 'SESI ABSENSI DITUTUP',
+        badge: 'SELESAI',
+        sections: [{ lines: ['Data sesi absen grup saat ini telah dihapus.'] }],
+        footer: `Buka sesi baru kapan saja lewat ${prefix}mulaiabsen <judul>.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (!grp.absenTitle) {
-      const msg = `ℹ️ Belum ada sesi absen aktif. Admin bisa mulai lewat *${prefix}mulaiabsen <judul>*.`;
+      const msg = spyEmptyList({
+        title: 'ABSENSI GRUP',
+        description: 'Belum ada sesi absensi aktif di grup ini.',
+        nextCommand: `${prefix}mulaiabsen Rapat Harian`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -644,7 +1285,20 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
         grp.absenUsers.push(senderPhone);
         await automation.persistState(ns);
       }
-      const msg = `✅ Kehadiran *@${senderPhone}* dicatat (${grp.absenUsers.length} hadir).`;
+      const msg = spyCard({
+        title: 'KEHADIRAN DICATAT',
+        badge: `${formatNumber(grp.absenUsers.length)} HADIR`,
+        sections: [
+          {
+            lines: [
+              `• Sesi: *${grp.absenTitle}*`,
+              `• Peserta: @${senderPhone}`,
+              `• Total Hadir: *${formatNumber(grp.absenUsers.length)} orang*`,
+            ],
+          },
+        ],
+        footer: `Lihat rekap kehadiran melalui ${prefix}cekabsen.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -652,12 +1306,48 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       const absent = participantJids.filter((j) => !grp.absenUsers.includes(extractPhoneDigits(j)));
       const msg =
         absent.length === 0
-          ? '🎉 Semua anggota sudah absen!'
-          : `📢 *Belum Absen (${absent.length}):*\n${absent.map((j) => `@${extractPhoneDigits(j)}`).join(' ')}`;
+          ? spyCard({
+              title: 'ABSENSI LENGKAP',
+              badge: '100%',
+              sections: [{ lines: [`Seluruh anggota telah mengisi absen *${grp.absenTitle}*!`] }],
+              footer: `Tutup sesi dengan ${prefix}delabsen jika sudah selesai.`,
+            })
+          : spyCard({
+              title: 'PENGINGAT BELUM ABSEN',
+              badge: `${formatNumber(absent.length)} ORANG`,
+              sections: [
+                {
+                  lines: [
+                    `• Sesi: *${grp.absenTitle}*`,
+                    absent.map((j) => `@${extractPhoneDigits(j)}`).join(' '),
+                  ],
+                },
+              ],
+              footer: `Segera ketik ${prefix}absen untuk mencatat kehadiranmu.`,
+            });
       await baileysSocket.sendMessage(targetJid, { text: msg, mentions: absent });
       return msg;
     }
-    const msg = `📝 *Daftar Hadir: ${grp.absenTitle} (${grp.absenUsers.length})*\n${grp.absenUsers.map((p, i) => `${i + 1}. @${p}`).join('\n') || 'Belum ada'}`;
+    if (grp.absenUsers.length === 0) {
+      const msg = spyEmptyList({
+        title: `ABSEN • ${grp.absenTitle.toUpperCase()}`,
+        description: 'Belum ada anggota yang mencatat kehadiran pada sesi ini.',
+        nextCommand: `${prefix}absen`,
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: `DAFTAR HADIR`,
+      badge: `${formatNumber(grp.absenUsers.length)} HADIR`,
+      sections: [
+        {
+          heading: grp.absenTitle,
+          lines: grp.absenUsers.map((p, i) => `${i + 1}. @${p}`),
+        },
+      ],
+      footer: `Mention yang belum absen via ${prefix}tagbelumabsen.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -673,7 +1363,12 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     if (name === 'delvote') {
       grp.voteState = null;
       await automation.persistState(ns);
-      const msg = '🗑️ Sesi voting dihapus.';
+      const msg = spyCard({
+        title: 'SESI VOTING DIHAPUS',
+        badge: 'DITUTUP',
+        sections: [{ lines: ['Kotak voting aktif di grup ini telah dihentikan dan dibersihkan.'] }],
+        footer: `Buka voting baru lewat ${prefix}vote <topik>.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -685,12 +1380,30 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
         neutral: [],
       };
       await automation.persistState(ns);
-      const msg = `🗳️ *Voting Dibuka:* "${grp.voteState.topic}"\nPilih via *${prefix}upvote*, *${prefix}devote*, atau *${prefix}netral*.`;
+      const msg = spyCard({
+        title: 'VOTING GRUP DIBUKA',
+        badge: 'AKTIF',
+        sections: [
+          {
+            lines: [
+              `• Topik: *"${grp.voteState.topic}"*`,
+              `• Setuju: \`${prefix}upvote\``,
+              `• Tolak: \`${prefix}devote\``,
+              `• Netral: \`${prefix}netral\``,
+            ],
+          },
+        ],
+        footer: `Pantau skor kapan saja lewat ${prefix}cekvote.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (!grp.voteState) {
-      const msg = `ℹ️ Belum ada voting berjalan. Buka dengan *${prefix}vote <topik>*.`;
+      const msg = spyEmptyList({
+        title: 'VOTING GRUP',
+        description: 'Belum ada sesi voting berjalan di grup ini.',
+        nextCommand: `${prefix}vote Liburan Akhir Pekan`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -703,12 +1416,21 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       else grp.voteState.neutral.push(senderPhone);
       await automation.persistState(ns);
     }
-    const msg = [
-      `🗳️ *Hasil Vote: ${grp.voteState.topic}*`,
-      `• Setuju 👍: ${grp.voteState.yes.length}`,
-      `• Tolak 👎: ${grp.voteState.no.length}`,
-      `• Netral ⚪: ${grp.voteState.neutral.length}`,
-    ].join('\n');
+    const msg = spyCard({
+      title: 'HASIL VOTING SEMENTARA',
+      badge: `${formatNumber(grp.voteState.yes.length + grp.voteState.no.length + grp.voteState.neutral.length)} SUARA`,
+      sections: [
+        {
+          heading: grp.voteState.topic,
+          lines: [
+            `• Setuju 👍: *${formatNumber(grp.voteState.yes.length)}*`,
+            `• Tolak 👎: *${formatNumber(grp.voteState.no.length)}*`,
+            `• Netral ⚪: *${formatNumber(grp.voteState.neutral.length)}*`,
+          ],
+        },
+      ],
+      footer: `Tutup sesi voting dengan ${prefix}delvote.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -718,7 +1440,16 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     if (name === 'settrx') {
       const [p = '', d = '', b = ''] = rawArgs.split('|');
       if (!p.trim()) {
-        const msg = `Gunakan: *${prefix}settrx template_proses|template_done|template_batal*`;
+        const msg = spyUsageError({
+          command: 'settrx',
+          prefix,
+          reason: 'Templat pesan PROSES/DONE/BATAL belum lengkap dengan pemisah "|".',
+          usage: `${prefix}settrx <proses>|<done>|<batal>`,
+          examples: [
+            `${prefix}settrx Pesanan {id}: {note}|Selesai {id}|Dibatalkan {id}`,
+            `${prefix}rekap`,
+          ],
+        });
         await adapter.sendText(targetJid, msg);
         return msg;
       }
@@ -726,16 +1457,32 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       if (d.trim()) grp.trxTemplates.done = d.trim();
       if (b.trim()) grp.trxTemplates.batal = b.trim();
       await automation.persistState(ns);
-      const msg = '✅ Templat pesan transaksi grup diperbarui.';
+      const msg = spyCard({
+        title: 'TEMPLAT TRANSAKSI DISIMPAN',
+        badge: 'STORE GRUP',
+        sections: [{ lines: ['Format catatan PROSES, DONE, dan BATAL grup telah diperbarui.'] }],
+        footer: `Uji coba sekarang dengan ${prefix}proses Uji Coba Order.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'listproses') {
       const active = grp.transactions.filter((t) => t.status === 'PROSES');
-      const msg =
-        active.length === 0
-          ? 'Tidak ada pesanan yang sedang diproses.'
-          : `⏳ *Antrean Pesanan (${active.length}):*\n${active.map((t) => `• #${t.id}: ${t.note}`).join('\n')}`;
+      if (active.length === 0) {
+        const msg = spyEmptyList({
+          title: 'ANTREAN PESANAN',
+          description: 'Tidak ada transaksi yang berstatus PROSES saat ini.',
+          nextCommand: `${prefix}proses Nama Pesanan`,
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'ANTREAN PESANAN PROSES',
+        badge: `${formatNumber(active.length)} ORDER`,
+        sections: [{ lines: active.map((t) => `• \`#${t.id}\`: ${t.note}`) }],
+        footer: `Tandai selesai lewat ${prefix}done <catatan>.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -745,7 +1492,21 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       const d7 = grp.transactions.filter((t) => now - t.createdAt <= 7 * 86_400_000).length;
       const d30 = grp.transactions.filter((t) => now - t.createdAt <= 30 * 86_400_000).length;
       const doneCount = grp.transactions.filter((t) => t.status === 'DONE').length;
-      const msg = `📊 *Rekap Transaksi Grup*\n• Hari Ini: ${d1} | 7 Hari: ${d7} | 30 Hari: ${d30}\n• Total Selesai (DONE): ${doneCount}`;
+      const msg = spyCard({
+        title: 'REKAP TRANSAKSI GRUP',
+        badge: `${formatNumber(grp.transactions.length)} TOTAL`,
+        sections: [
+          {
+            lines: [
+              `• 24 Jam Terakhir: *${formatNumber(d1)} transaksi*`,
+              `• 7 Hari Terakhir: *${formatNumber(d7)} transaksi*`,
+              `• 30 Hari Terakhir: *${formatNumber(d30)} transaksi*`,
+              `• Status Selesai (DONE): *${formatNumber(doneCount)}*`,
+            ],
+          },
+        ],
+        footer: `Cek antrean aktif lewat ${prefix}listproses.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -775,9 +1536,28 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
   // 9. Stats, Contacts, Birthdays, Group Schedules & Sewa
   if (name === 'listonline' || name === 'listpasif' || name === 'listtotalpesan' || name === 'resettotalpesan') {
     if (name === 'resettotalpesan') {
+      const tracked = Object.keys(grp.memberMsgCounts).length;
+      const gate = checkTwoStepConfirmation({
+        scopeKey: `${ns}:${targetJid}:${senderPhone}`,
+        command: 'resettotalpesan',
+        prefix,
+        args,
+        title: 'KONFIRMASI RESET STATISTIK PESAN',
+        impactSummary: `Statistik jumlah pesan (*${formatNumber(tracked)} anggota*) pada grup ini akan dikembalikan ke 0.`,
+        riskLevel: 'HIGH',
+      });
+      if (!gate.confirmed) {
+        await adapter.sendText(targetJid, gate.promptCard!);
+        return gate.promptCard!;
+      }
       grp.memberMsgCounts = {};
       await automation.persistState(ns);
-      const msg = '♻️ Hitungan total pesan grup direset.';
+      const msg = spyCard({
+        title: 'STATISTIK PESAN DIRESET',
+        badge: `${formatNumber(tracked)} DATA`,
+        sections: [{ lines: ['Seluruh catatan total pesan anggota di grup ini telah dinolkan.'] }],
+        footer: `Pastikan penghitung aktif lewat ${prefix}totalpesan on.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -786,10 +1566,21 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       const online = Object.entries(grp.memberLastActive)
         .filter(([, ts]) => now - ts <= 20 * 60_000)
         .map(([p]) => p);
-      const msg =
-        online.length === 0
-          ? 'Belum ada aktivitas baru dalam 20 menit terakhir.'
-          : `🟢 *Online (<20 menit, ${online.length}):*\n${online.map((p) => `• @${p}`).join('\n')}`;
+      if (online.length === 0) {
+        const msg = spyEmptyList({
+          title: 'ANGGOTA ONLINE (<20 MENIT)',
+          description: 'Belum terdeteksi pesan masuk baru dari anggota grup dalam 20 menit terakhir.',
+          nextCommand: `${prefix}listtotalpesan`,
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'ANGGOTA AKTIF (<20 MENIT)',
+        badge: `${formatNumber(online.length)} ONLINE`,
+        sections: [{ lines: online.map((p) => `• @${p}`) }],
+        footer: `Diperiksa pukul ${formatWibTime()}.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -797,17 +1588,46 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       const passive = participantJids
         .map((j) => extractPhoneDigits(j))
         .filter((p) => (grp.memberMsgCounts[p] ?? 0) === 0);
-      const msg = `😶 *Anggota Pasif (0 pesan tercatat: ${passive.length}):*\n${passive.slice(0, 25).map((p) => `• @${p}`).join('\n') || 'Semua anggota aktif!'}`;
+      if (passive.length === 0) {
+        const msg = spyEmptyList({
+          title: 'ANGGOTA PASIF',
+          description: 'Seluruh anggota yang terdaftar di grup tercatat aktif berpartisipasi!',
+          nextCommand: `${prefix}listtotalpesan`,
+        });
+        await adapter.sendText(targetJid, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'ANGGOTA PASIF (0 PESAN)',
+        badge: `${formatNumber(passive.length)} ANGGOTA`,
+        sections: [{ lines: passive.slice(0, 25).map((p) => `• @${p}`) }],
+        footer: `Menampilkan maks 25 anggota dari total ${formatNumber(passive.length)}.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const sorted = Object.entries(grp.memberMsgCounts)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 15);
-    const msg =
-      sorted.length === 0
-        ? 'Belum ada pesan tercatat di grup ini.'
-        : `💬 *Top Aktivitas Pesan Grup:*\n${sorted.map(([p, c], i) => `${i + 1}. @${p}: *${c}* pesan`).join('\n')}`;
+    if (sorted.length === 0) {
+      const msg = spyEmptyList({
+        title: 'TOP AKTIVITAS PESAN',
+        description: 'Belum ada statistik pesan masuk yang tercatat pada grup ini.',
+        nextCommand: `${prefix}totalpesan on`,
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'TOP AKTIVITAS PESAN GRUP',
+      badge: `TOP ${sorted.length}`,
+      sections: [
+        {
+          lines: sorted.map(([p, c], i) => `${i + 1}. @${p}: *${formatNumber(c)} pesan*`),
+        },
+      ],
+      footer: `Reset penghitung kapan saja via ${prefix}resettotalpesan.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -830,7 +1650,12 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       Buffer.from(vcf, 'utf8'),
       'text/vcard',
       'group-contacts.vcf',
-      `📇 File kontak *.vcf* berisi ${meta.participants.length} anggota grup.`,
+      spyCard({
+        title: 'EKSPOR KONTAK GRUP (.VCF)',
+        badge: `${formatNumber(meta.participants.length)} KONTAK`,
+        sections: [{ lines: [`• Berkas kontak *.vcf* berisi ${formatNumber(meta.participants.length)} anggota grup.`] }],
+        footer: 'Ketuk berkas di atas untuk mengimpor ke daftar kontak ponselmu.',
+      }),
     );
     return 'Kontak .vcf dikirim';
   }
@@ -839,28 +1664,62 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     if (name === 'delultah') {
       delete grp.birthdays[senderPhone];
       await automation.persistState(ns);
-      const msg = '🗑️ Data ulang tahunmu dihapus.';
+      const msg = spyCard({
+        title: 'DATA ULANG TAHUN DIHAPUS',
+        badge: maskPhone(senderPhone),
+        sections: [{ lines: ['Catatan tanggal ulang tahunmu di grup ini telah dihapus.'] }],
+        footer: `Simpan ulang kapan saja lewat ${prefix}setultah 17-08.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'setultah') {
       const val = rawArgs.trim();
       if (!/^\d{2}-\d{2}/.test(val)) {
-        const msg = `Gunakan format DD-MM atau MM-DD: *${prefix}setultah 17-08*`;
+        const msg = spyUsageError({
+          command: 'setultah',
+          prefix,
+          reason: 'Format tanggal ulang tahun harus berupa DD-MM (contoh: 17-08).',
+          usage: `${prefix}setultah <DD-MM>`,
+          examples: [`${prefix}setultah 17-08`, `${prefix}setultah 24-09`],
+        });
         await adapter.sendText(targetJid, msg);
         return msg;
       }
       grp.birthdays[senderPhone] = val.slice(0, 5);
       await automation.persistState(ns);
-      const msg = `🎂 Ulang tahun *@${senderPhone}* disimpan: *${val.slice(0, 5)}*.`;
+      const msg = spyCard({
+        title: 'ULANG TAHUN DISIMPAN',
+        badge: val.slice(0, 5),
+        sections: [
+          {
+            lines: [
+              `• Anggota: @${senderPhone}`,
+              `• Tanggal Lahir: *${val.slice(0, 5)}*`,
+            ],
+          },
+        ],
+        footer: `Lihat daftar ulang tahun grup dengan ${prefix}ultah.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     const list = Object.entries(grp.birthdays);
-    const msg =
-      list.length === 0
-        ? `Belum ada data ulang tahun grup. Simpan lewat *${prefix}setultah 17-08*.`
-        : `🎂 *Ulang Tahun Anggota:*\n${list.map(([p, d]) => `• @${p}: *${d}*`).join('\n')}`;
+    if (list.length === 0) {
+      const msg = spyEmptyList({
+        title: 'KALENDER ULANG TAHUN',
+        description: 'Belum ada anggota grup yang menyimpan tanggal ulang tahun.',
+        nextCommand: `${prefix}setultah 17-08`,
+      });
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'ULANG TAHUN ANGGOTA',
+      badge: `${formatNumber(list.length)} ANGGOTA`,
+      sections: [{ lines: list.map(([p, d]) => `• @${p}: *${d}*`) }],
+      footer: `Daftarkan tanggalmu lewat ${prefix}setultah <DD-MM>.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
@@ -869,28 +1728,59 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
     if (name === 'setopen') {
       grp.groupSchedule.openText = rawArgs.trim();
       await automation.persistState(ns);
-      const msg = `🔓 Pengumuman buka grup disimpan.`;
+      const msg = spyCard({
+        title: 'PESAN BUKA GRUP DISIMPAN',
+        badge: 'TERSIMPAN',
+        sections: [{ lines: [`• Pesan Otomatis: "${rawArgs.trim() || '(Default)'}"`] }],
+        footer: `Atur jadwal jam buka-tutup lewat ${prefix}groupschedule 06:00-22:00.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'setclose') {
       grp.groupSchedule.closeText = rawArgs.trim();
       await automation.persistState(ns);
-      const msg = `🔒 Pengumuman tutup grup disimpan.`;
+      const msg = spyCard({
+        title: 'PESAN TUTUP GRUP DISIMPAN',
+        badge: 'TERSIMPAN',
+        sections: [{ lines: [`• Pesan Otomatis: "${rawArgs.trim() || '(Default)'}"`] }],
+        footer: `Atur jadwal jam buka-tutup lewat ${prefix}groupschedule 06:00-22:00.`,
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
     if (name === 'groupschedule') {
       const [openTime = '', closeTime = ''] = rawArgs.split(/[-| ]+/).map((s) => s.trim());
       if (!/^\d{2}:\d{2}$/.test(openTime) || !/^\d{2}:\d{2}$/.test(closeTime)) {
-        const msg = `Gunakan: *${prefix}groupschedule 06:00-22:00* (HH:mm buka - HH:mm tutup)`;
+        const msg = spyUsageError({
+          command: 'groupschedule',
+          prefix,
+          reason: 'Jam buka dan tutup harus menggunakan format 24 jam HH:mm-HH:mm.',
+          usage: `${prefix}groupschedule <HH:mm>-<HH:mm>`,
+          examples: [
+            `${prefix}groupschedule 06:00-22:00`,
+            `${prefix}groupschedule 08:00-23:30`,
+          ],
+        });
         await adapter.sendText(targetJid, msg);
         return msg;
       }
       grp.groupSchedule.openTime = openTime;
       grp.groupSchedule.closeTime = closeTime;
       await automation.persistState(ns);
-      const msg = `⏰ Jadwal grup otomatis diatur: Buka *${openTime}*, Tutup *${closeTime}*.`;
+      const msg = spyCard({
+        title: 'JADWAL GRUP OTOMATIS',
+        badge: `${openTime}–${closeTime}`,
+        sections: [
+          {
+            lines: [
+              `• Jam Buka: *${openTime} WIB*`,
+              `• Jam Tutup: *${closeTime} WIB*`,
+            ],
+          },
+        ],
+        footer: 'Bot akan mengatur izin chat grup otomatis sesuai jadwal.',
+      });
       await adapter.sendText(targetJid, msg);
       return msg;
     }
@@ -907,21 +1797,55 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       grp.groupSchedule.openAt = Date.now() + mins * 60_000;
     }
     await automation.persistState(ns);
-    const msg = `⏱️ Grup di-${willOpenNow ? 'BUKA' : 'TUTUP'} sementara selama *${mins} menit*!`;
+    const msg = spyCard({
+      title: willOpenNow ? 'GRUP DIBUKA SEMENTARA' : 'GRUP DITUTUP SEMENTARA',
+      badge: `${mins} MENIT`,
+      sections: [
+        {
+          lines: [
+            `• Durasi Timer: *${formatNumber(mins)} menit*`,
+            `• Status Sekarang: *${willOpenNow ? 'Terbuka' : 'Khusus Admin'}*`,
+          ],
+        },
+      ],
+      footer: `Status akan dikembalikan otomatis setelah ${formatNumber(mins)} menit.`,
+    });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
   if (name === 'ceksewa') {
     const active = grp.sewaExpiresAt && grp.sewaExpiresAt > Date.now();
-    const msg = active && grp.sewaExpiresAt
-      ? `💳 Masa sewa grup aktif hingga *${new Date(grp.sewaExpiresAt).toLocaleString('id-ID')}*.`
-      : 'ℹ️ Grup ini saat ini belum berstatus sewa aktif.';
+    const msg =
+      active && grp.sewaExpiresAt
+        ? spyCard({
+            title: 'STATUS SEWA GRUP',
+            badge: 'AKTIF',
+            sections: [
+              {
+                lines: [
+                  `• Grup: *${meta.subject}*`,
+                  `• Aktif Hingga: *${formatWibTime(grp.sewaExpiresAt, 'datetime')}*`,
+                ],
+              },
+            ],
+            footer: `Perpanjang masa sewa sebelum kedaluwarsa lewat ${prefix}owner.`,
+          })
+        : spyEmptyList({
+            title: 'STATUS SEWA GRUP',
+            description: `Grup *${meta.subject}* saat ini belum memiliki paket sewa aktif.`,
+            nextCommand: `${prefix}sewa`,
+          });
     await adapter.sendText(targetJid, msg);
     return msg;
   }
 
-  const fallback = `✅ Pengaturan grup *${prefix}${name}* diterapkan via Baileys adapter.`;
+  const fallback = spyCard({
+    title: 'PENGATURAN GRUP',
+    badge: `${prefix}${name}`,
+    sections: [{ lines: [`Pengaturan grup *${prefix}${name}* diterapkan via Baileys adapter.`] }],
+    footer: `Ketik ${prefix}infogc untuk melihat rangkuman status grup.`,
+  });
   await adapter.sendText(targetJid, fallback);
   return fallback;
 }

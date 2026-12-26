@@ -1,0 +1,74 @@
+diff --git a/lib/Utils/process-message.js b/lib/Utils/process-message.js
+index bff2dfc6a1024bc9bc4bca40e0f3070db3e7a7d4..946b98623ee7b30d2b88e24333e9a7968d82c3ed 100644
+--- a/lib/Utils/process-message.js
++++ b/lib/Utils/process-message.js
+@@ -571,21 +571,33 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+                     author: message.key.participant,
+                     authorPn: message.key.participantAlt,
+                     authorUsername: message.key.participantUsername,
+-                    participant: participant.lid,
+-                    participantPn: participant.pn,
++                    participant: participant?.lid,
++                    participantPn: participant?.pn ?? participant?.phoneNumber,
+                     action,
+                     method: method
+                 });
+             };
+-            const participantsIncludesMe = () => participants.find(jid => areJidsSameUser(meId, jid.phoneNumber)); // ADD SUPPORT FOR LID
++            const parseStubParam = (a) => {
++                try {
++                    return JSON.parse(a);
++                }
++                catch {
++                    if (typeof a === 'string' && a.endsWith('@lid'))
++                        return { lid: a };
++                    if (typeof a === 'string' && a.includes('@'))
++                        return { phoneNumber: a };
++                    return a;
++                }
++            };
++            const participantsIncludesMe = () => participants.find(jid => areJidsSameUser(meId, typeof jid === 'string' ? jid : jid?.phoneNumber)); // ADD SUPPORT FOR LID
+             switch (message.messageStubType) {
+                 case WAMessageStubType.GROUP_PARTICIPANT_CHANGE_NUMBER:
+-                    participants = message.messageStubParameters.map((a) => JSON.parse(a)) || [];
++                    participants = (message.messageStubParameters || []).map(parseStubParam);
+                     emitParticipantsUpdate('modify');
+                     break;
+                 case WAMessageStubType.GROUP_PARTICIPANT_LEAVE:
+                 case WAMessageStubType.GROUP_PARTICIPANT_REMOVE:
+-                    participants = message.messageStubParameters.map((a) => JSON.parse(a)) || [];
++                    participants = (message.messageStubParameters || []).map(parseStubParam);
+                     emitParticipantsUpdate('remove');
+                     // mark the chat read only if you left the group
+                     if (participantsIncludesMe()) {
+@@ -595,18 +607,18 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+                 case WAMessageStubType.GROUP_PARTICIPANT_ADD:
+                 case WAMessageStubType.GROUP_PARTICIPANT_INVITE:
+                 case WAMessageStubType.GROUP_PARTICIPANT_ADD_REQUEST_JOIN:
+-                    participants = message.messageStubParameters.map((a) => JSON.parse(a)) || [];
++                    participants = (message.messageStubParameters || []).map(parseStubParam);
+                     if (participantsIncludesMe()) {
+                         chat.readOnly = false;
+                     }
+                     emitParticipantsUpdate('add');
+                     break;
+                 case WAMessageStubType.GROUP_PARTICIPANT_DEMOTE:
+-                    participants = message.messageStubParameters.map((a) => JSON.parse(a)) || [];
++                    participants = (message.messageStubParameters || []).map(parseStubParam);
+                     emitParticipantsUpdate('demote');
+                     break;
+                 case WAMessageStubType.GROUP_PARTICIPANT_PROMOTE:
+-                    participants = message.messageStubParameters.map((a) => JSON.parse(a)) || [];
++                    participants = (message.messageStubParameters || []).map(parseStubParam);
+                     emitParticipantsUpdate('promote');
+                     break;
+                 case WAMessageStubType.GROUP_CHANGE_ANNOUNCE:
+@@ -640,7 +652,7 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+                     emitGroupUpdate({ joinApprovalMode: approvalMode === 'on' });
+                     break;
+                 case WAMessageStubType.GROUP_MEMBERSHIP_JOIN_APPROVAL_REQUEST_NON_ADMIN_ADD: // TODO: Add other events
+-                    const participant = JSON.parse(message.messageStubParameters?.[0]);
++                    const participant = parseStubParam(message.messageStubParameters?.[0]);
+                     const action = message.messageStubParameters?.[1];
+                     const method = message.messageStubParameters?.[2];
+                     emitGroupRequestJoin(participant, action, method);

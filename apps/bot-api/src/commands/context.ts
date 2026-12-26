@@ -1,4 +1,4 @@
-import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WASocket } from 'baileys';
 import type { BotConfigDto, CommandMetadata, QueueCounterDto } from '@spy/shared';
 import type { MessagingAdapter } from '../adapters/types.js';
 import type { AppEnv } from '../config/env.js';
@@ -14,6 +14,7 @@ export interface DownloadJobInput {
   query: string;
   userPhone: string;
   isHd?: boolean;
+  prefix?: string;
 }
 
 export interface DownloadJobResult {
@@ -47,6 +48,8 @@ export interface MakerQueueController {
 
 export interface CommandExecutionContext {
   botId?: string | null;
+  prefix?: string;
+  invokedCommand?: string;
   store: BotStore;
   adapter: MessagingAdapter;
   config: BotConfigDto;

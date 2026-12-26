@@ -38,6 +38,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   useAuthSessionQuery,
+  useCommandsQuery,
   useSessionsQuery,
   useUpdateUserMutation,
   useUsersQuery,
@@ -53,6 +54,8 @@ type EditUserValues = z.infer<typeof EditUserSchema>;
 
 function UsersContent() {
   const { data, isLoading } = useUsersQuery();
+  const { data: commandsData } = useCommandsQuery();
+  const activePrefix = commandsData?.activePrefix || '!';
   const { data: sessionsData } = useSessionsQuery();
   const updateUser = useUpdateUserMutation();
   const [search, setSearch] = useState('');
@@ -247,7 +250,9 @@ function UsersContent() {
           <Card className="border-border/80 shadow-xs">
             <CardHeader>
               <CardTitle className="text-base">Auto-Responder Rules</CardTitle>
-              <CardDescription>Managed via !addrespon / !delrespon</CardDescription>
+              <CardDescription>
+                Managed via {activePrefix}addrespon / {activePrefix}delrespon
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
               {(sessionsData?.autoRespon ?? []).map((rule) => (

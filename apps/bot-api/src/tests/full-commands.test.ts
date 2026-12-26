@@ -1,5 +1,7 @@
-import type { WASocket } from '@whiskeysockets/baileys';
-import { WAMessageStubType } from '@whiskeysockets/baileys';
+import { EventEmitter } from 'node:events';
+import type { WASocket } from 'baileys';
+import { WAMessageStubType } from 'baileys';
+import processMessage from 'baileys/lib/Utils/process-message.js';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { BaileysAdapter } from '../adapters/baileys.js';
@@ -1511,6 +1513,12 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
         isAdminRevoke?: boolean,
         actorAltJid?: string,
       ) => Promise<void>;
+      handleEdit: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        editedPayload: Record<string, unknown>,
+      ) => Promise<void>;
     };
 
     // 1. Pre-download instant cache: start handling slow image message WITHOUT awaiting media completion, revoke immediately
@@ -1747,6 +1755,12 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
         isAdminRevoke?: boolean,
         actorAltJid?: string,
       ) => Promise<void>;
+      handleEdit: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        editedPayload: Record<string, unknown>,
+      ) => Promise<void>;
     };
 
     // 1. Admin deletes original msg AND deletes bot's recovery message repeatedly up to 10x
@@ -1880,5 +1894,536 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[1].text.includes('Harga 1jt fix'),
       ),
     ).toBe(true);
+  });
+
+  it('catches member self-delete on concurrent upsert+update revokes and falls back cleanly on modern WA wrappers & @lid media mentions', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+
+    const sendMessage = vi.fn(async (_jid: string, payload: Record<string, unknown>) => {
+      if (
+        Array.isArray(payload.mentions) &&
+        payload.mentions.some((m) => typeof m === 'string' && m.endsWith('@lid'))
+      ) {
+        throw new Error('bad-lid-mention');
+      }
+      return { key: { id: `mock_sent_${Math.random().toString(36).slice(2, 8)}` } };
+    });
+    const socket = {
+      user: { id: '6281234567890:1@s.whatsapp.net', name: 'SPY Bot' },
+      sendMessage,
+      groupMetadata: vi.fn().mockResolvedValue({
+        id: '120363000111@g.us',
+        subject: 'Test Group SPY',
+        participants: [{ id: '6281234567890@s.whatsapp.net', admin: 'superadmin' }],
+      }),
+    } as unknown as WASocket;
+
+    const fakeVideoBuf = Buffer.from('fake-ptv-video-payload');
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      mediaDownloader: async () => fakeVideoBuf,
+      onMessage: async () => {},
+    });
+    Object.assign(adapter as unknown as Record<string, unknown>, {
+      sock: socket,
+      status: 'connected',
+    });
+
+    const gid = '120363000111@g.us';
+    const memberLid = '998877665544@lid';
+
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antidelete on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
+      handleRevoke: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        actorJid: string,
+        isAdminRevoke?: boolean,
+        actorAltJid?: string,
+      ) => Promise<void>;
+      handleEdit: (
+        sock: WASocket,
+        chatId: string,
+        targetId: string,
+        editedPayload: Record<string, unknown>,
+      ) => Promise<void>;
+    };
+
+    // 1. Regular member sends message and deletes it -> both upsert (protocolMessage) & update (REVOKE) fire concurrently
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'mem_concurrent_1', fromMe: false, participant: memberLid },
+        pushName: 'Anggota Satu',
+        message: { conversation: 'Pesan anggota biasa ditarik sendiri' },
+      },
+      'notify',
+    );
+    await Promise.all([
+      internal.handleUpsertMessage(
+        socket,
+        {
+          key: { remoteJid: gid, id: 'rev_concurrent_1', fromMe: false, participant: memberLid },
+          message: {
+            protocolMessage: {
+              key: { remoteJid: gid, id: 'mem_concurrent_1', fromMe: false },
+              type: 0,
+            },
+          },
+        },
+        'notify',
+      ),
+      internal.handleRevoke(socket, gid, 'mem_concurrent_1', memberLid, false),
+    ]);
+
+    const memberTextRecoveries = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('Pesan anggota biasa ditarik sendiri') &&
+        c[1].mentions === undefined,
+    );
+    expect(memberTextRecoveries.length).toBe(1);
+    expect(memberTextRecoveries[0]?.[1]?.text).not.toContain('Dihapus oleh Admin');
+
+    // 2. Member sends modern album/PTV wrapped video note and deletes it themselves while @lid mention rejects
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'mem_ptv_1', fromMe: false, participant: memberLid },
+        pushName: 'Anggota Dua',
+        message: {
+          associatedChildMessage: {
+            message: {
+              ptvMessage: { mimetype: 'video/mp4', caption: 'Catatan video anggota' },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'rev_ptv_1', fromMe: false, participant: memberLid },
+        message: {
+          groupMentionedMessage: {
+            message: {
+              protocolMessage: {
+                key: { remoteJid: gid, id: 'mem_ptv_1', fromMe: false },
+                type: 0,
+              },
+            },
+          },
+        },
+      },
+      'notify',
+    );
+
+    const recoveredPtvCall = sendMessage.mock.calls.find(
+      (c) =>
+        c[0] === gid &&
+        Buffer.isBuffer(c[1]?.video) &&
+        typeof c[1]?.caption === 'string' &&
+        c[1].caption.includes('Catatan video anggota') &&
+        c[1].mentions === undefined,
+    );
+    expect(recoveredPtvCall).toBeTruthy();
+
+    // 3. !antiedit catches nested editedMessage -> ephemeralMessage -> protocolMessage(14), retries without @lid mentions, deduplicates upsert+update, and captures sequential edits
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antiedit on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: { remoteJid: gid, id: 'alvyn_orig_1', fromMe: false, participant: memberLid },
+        pushName: 'Alvyn',
+        message: { conversation: 'teks awal alvyn' },
+      },
+      'notify',
+    );
+    await Promise.all([
+      internal.handleUpsertMessage(
+        socket,
+        {
+          key: { remoteJid: gid, id: 'alvyn_edit_stanza_1', fromMe: false, participant: memberLid },
+          message: {
+            editedMessage: {
+              message: {
+                ephemeralMessage: {
+                  message: {
+                    protocolMessage: {
+                      key: { remoteJid: gid, id: 'alvyn_orig_1', fromMe: false },
+                      type: 14,
+                      editedMessage: { conversation: 'bkbk' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        'notify',
+      ),
+      internal.handleEdit(socket, gid, 'alvyn_orig_1', {
+        editedMessage: { message: { conversation: 'bkbk' } },
+      }),
+    ]);
+
+    const firstEditAlerts = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('ANTI-EDIT GRUP') &&
+        c[1].text.includes('teks awal alvyn') &&
+        c[1].text.includes('bkbk') &&
+        c[1].mentions === undefined,
+    );
+    expect(firstEditAlerts.length).toBe(1);
+
+    await internal.handleEdit(socket, gid, 'alvyn_orig_1', {
+      editedMessage: { message: { conversation: 'bkbk revisi 2' } },
+    });
+    const secondEditAlerts = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === gid &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('ANTI-EDIT GRUP') &&
+        c[1].text.includes('Pesan Asli: "bkbk"') &&
+        c[1].text.includes('Diedit Menjadi: "bkbk revisi 2"') &&
+        c[1].mentions === undefined,
+    );
+    expect(secondEditAlerts.length).toBe(1);
+  });
+
+  it('caches recent messaging-history.set messages without firing commands and resolves @lid contacts for edit/delete', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+
+    const ev = new EventEmitter();
+    const sendMessage = vi.fn(async (_jid: string, payload: Record<string, unknown>) => ({
+      key: { id: `sent_${Math.random().toString(36).slice(2, 8)}` },
+      message: { conversation: typeof payload.text === 'string' ? payload.text : 'ok' },
+    }));
+    const onMessage = vi.fn(async () => {});
+
+    const gid = '120363999000@g.us';
+    const memberLid = '555000111222@lid';
+    const memberPn = '628777111222@s.whatsapp.net';
+
+    const socket = {
+      ev,
+      user: { id: '6281234567890:1@s.whatsapp.net', name: 'SPY Bot' },
+      sendMessage,
+      groupMetadata: vi.fn().mockResolvedValue({
+        id: gid,
+        subject: 'Grup History Sync',
+        participants: [{ id: '6281234567890@s.whatsapp.net', admin: 'superadmin' }],
+      }),
+      end: vi.fn(),
+    } as unknown as WASocket;
+
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage,
+    });
+    const internal = adapter as unknown as {
+      sock: WASocket | null;
+      status: string;
+      connectionGeneration: number;
+      attachSocketListeners: (sock: WASocket, gen: number) => void;
+    };
+    internal.sock = socket;
+    internal.status = 'connected';
+    internal.connectionGeneration = 1;
+    internal.attachSocketListeners(socket, 1);
+
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antidelete on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antiedit on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    ev.emit('messaging-history.set', {
+      chats: [],
+      contacts: [{ id: memberPn, lid: memberLid, notify: 'Raka' }],
+      messages: [
+        {
+          key: { remoteJid: gid, id: 'hist_cmd_1', fromMe: false, participant: memberLid },
+          message: { conversation: '!ping' },
+          messageTimestamp: nowSec - 60,
+        },
+        {
+          key: { remoteJid: gid, id: 'hist_msg_1', fromMe: false, participant: memberLid },
+          message: { conversation: 'pesan sebelum restart' },
+          messageTimestamp: nowSec - 30,
+        },
+      ],
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onMessage).not.toHaveBeenCalled();
+
+    ev.emit('messages.update', [
+      {
+        key: { remoteJid: gid, id: 'hist_msg_1', participant: memberLid },
+        update: {
+          message: {
+            editedMessage: { message: { conversation: 'pesan diedit setelah restart' } },
+          },
+        },
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-EDIT GRUP') &&
+          c[1].text.includes('@628777111222') &&
+          c[1].text.includes('pesan sebelum restart') &&
+          c[1].text.includes('pesan diedit setelah restart'),
+      ),
+    ).toBe(true);
+
+    ev.emit('messages.update', [
+      {
+        key: { remoteJid: gid, id: 'hist_msg_1', participant: memberLid },
+        update: { messageStubType: WAMessageStubType.REVOKE },
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-DELETE GRUP') &&
+          c[1].text.includes('@628777111222 (Raka)') &&
+          c[1].text.includes('pesan diedit setelah restart'),
+      ),
+    ).toBe(true);
+  });
+
+  it('resolves @lid mappings via lid-mapping.update, handles participant: "" DM revokes, patched @lid stubs, and Connection Closed retries', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+
+    const ev = new EventEmitter();
+    let failFirstRetryableSend = true;
+    const sendMessage = vi.fn(async (_jid: string, payload: Record<string, unknown>) => {
+      if (payload.text === 'uji retry koneksi' && failFirstRetryableSend) {
+        failFirstRetryableSend = false;
+        throw new Error('Connection Closed');
+      }
+      return {
+        key: { id: `sent_${Math.random().toString(36).slice(2, 8)}` },
+        message: { conversation: typeof payload.text === 'string' ? payload.text : 'ok' },
+      };
+    });
+    const groupParticipantsUpdate = vi.fn(async () => []);
+    const onMessage = vi.fn(async () => {});
+
+    const dmLid = '888000999111@lid';
+    const dmPn = '628123999888@s.whatsapp.net';
+    const gid = '120363888111@g.us';
+
+    const socket = {
+      ev,
+      user: { id: '6281234567890:1@s.whatsapp.net', name: 'SPY Bot' },
+      sendMessage,
+      groupParticipantsUpdate,
+      groupMetadata: vi.fn().mockResolvedValue({
+        id: gid,
+        subject: 'Grup Patched Stub',
+        participants: [{ id: '6281234567890@s.whatsapp.net', admin: 'superadmin' }],
+      }),
+      end: vi.fn(),
+    } as unknown as WASocket;
+
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage,
+    });
+    const internal = adapter as unknown as {
+      sock: WASocket | null;
+      status: string;
+      connectionGeneration: number;
+      attachSocketListeners: (sock: WASocket, gen: number) => void;
+    };
+    internal.sock = socket;
+    internal.status = 'connected';
+    internal.connectionGeneration = 1;
+    internal.attachSocketListeners(socket, 1);
+
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: dmPn,
+      messageText: '!antideletepc on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!antiluar on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+    await dispatcher.dispatchMessage({
+      senderPhone: '6281234567890',
+      senderName: 'Owner',
+      replyJid: gid,
+      messageText: '!welcome on',
+      adapterOverride: adapter,
+      baileysSocket: socket,
+    });
+
+    // 1. lid-mapping.update + contacts.upsert maps @lid -> real PN and name on incoming DM
+    ev.emit('lid-mapping.update', { lid: dmLid, pn: dmPn });
+    ev.emit('contacts.upsert', [{ id: dmPn, name: 'Bima' }]);
+
+    ev.emit('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { remoteJid: dmLid, id: 'dm_lid_msg_1', fromMe: false },
+          message: { conversation: 'pesan pc rahasia' },
+        },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        senderPhone: '628123999888',
+        senderName: 'Bima',
+      }),
+    );
+
+    // 2. Empty string participant: "" in DM revoke still resolves actor cleanly
+    ev.emit('messages.update', [
+      {
+        key: { remoteJid: dmLid, id: 'dm_lid_msg_1', participant: '' },
+        update: { messageStubType: WAMessageStubType.REVOKE, participant: '' },
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === dmLid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('ANTI-DELETE CHAT PRIBADI') &&
+          c[1].text.includes('@628123999888 (Bima)') &&
+          c[1].text.includes('pesan pc rahasia'),
+      ),
+    ).toBe(true);
+
+    // 3. Patched baileys@7.1.1 process-message handles raw '@lid' stub parameter without SyntaxError
+    const pmEv = { emit: vi.fn() };
+    await expect(
+      processMessage(
+        {
+          key: { remoteJid: gid, id: 'stub_lid_join_1', participant: '6281234567890@s.whatsapp.net' },
+          messageStubType: WAMessageStubType.GROUP_PARTICIPANT_ADD,
+          messageStubParameters: ['777888999@lid'],
+        },
+        {
+          shouldProcessHistoryMsg: false,
+          ev: pmEv as never,
+          creds: { me: { id: '6281234567890:1@s.whatsapp.net', lid: '111@lid' } } as never,
+          keyStore: { get: vi.fn().mockResolvedValue({}), set: vi.fn() } as never,
+          signalRepository: {
+            lidMapping: { storeLIDPNMappings: vi.fn() },
+            migrateSession: vi.fn(),
+          } as never,
+          options: {},
+          getMessage: vi.fn(),
+        },
+      ),
+    ).resolves.toBeUndefined();
+    expect(pmEv.emit).toHaveBeenCalledWith(
+      'group-participants.update',
+      expect.objectContaining({
+        id: gid,
+        participants: [{ lid: '777888999@lid' }],
+        action: 'add',
+      }),
+    );
+
+    // 4. Adapter group-participants.update handles { lid, phoneNumber } & { lid } stub objects cleanly
+    ev.emit('group-participants.update', {
+      id: gid,
+      action: 'add',
+      participants: [{ id: '333444@lid', lid: '333444@lid', phoneNumber: '12025550199@s.whatsapp.net' }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(groupParticipantsUpdate).toHaveBeenCalledWith(
+      gid,
+      ['12025550199@s.whatsapp.net'],
+      'remove',
+    );
+    expect(
+      sendMessage.mock.calls.some(
+        (c) =>
+          c[0] === gid &&
+          typeof c[1]?.text === 'string' &&
+          c[1].text.includes('NOMOR ASING DITOLAK'),
+      ),
+    ).toBe(true);
+
+    // 5. sendText retries on 'Connection Closed'
+    const retryRes = await adapter.sendText('62812345678', 'uji retry koneksi');
+    expect(retryRes.provider).toBe('baileys');
+    expect(failFirstRetryableSend).toBe(false);
   });
 });

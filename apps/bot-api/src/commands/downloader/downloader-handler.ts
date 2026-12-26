@@ -1,19 +1,45 @@
+import { spyPaywall, spyUsageError } from '../../core/formatter.js';
 import { executeDownloadJob } from '../../workers/downloader-worker.js';
 import type { CommandExecutionContext } from '../context.js';
 
 export async function handleDownloaderSuiteCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, rawArgs, adapter, senderPhone, config, user, isOwner, downloaderQueue } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const query = rawArgs.trim();
 
   if ((name === 'ytmp4hd' || name === 'igcarousel') && !isOwner && !user.premium) {
-    const msg = `⭐ Command *${config.prefix}${name}* khusus member Premium (*PRO / ULTIMATE*).`;
+    const msg = spyPaywall({
+      command: name,
+      prefix,
+      requiredTier: 'PRO',
+      creditCost: 5000,
+      currentCredits: user.points,
+      perkHighlight:
+        name === 'ytmp4hd'
+          ? 'Unduh video YouTube hingga resolusi HD & batas dokumen hingga 95 MB.'
+          : 'Tarik seluruh slide foto/video Instagram Carousel dalam satu perintah.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (!query) {
-    const msg = `Gunakan: *${config.prefix}${name} <url_atau_kata_kunci>*`;
+    const isSearch = name === 'ytsearch' || name === 'play' || name === 'pinterest';
+    const msg = spyUsageError({
+      command: name,
+      prefix,
+      reason: isSearch
+        ? 'Kata kunci pencarian atau URL belum dimasukkan.'
+        : 'Tautan media tujuan belum dimasukkan.',
+      usage: `${prefix}${name} ${isSearch ? '<kata_kunci_atau_url>' : '<url_media>'}`,
+      examples: [
+        isSearch
+          ? `${prefix}${name} lofi chill coding`
+          : `${prefix}${name} https://youtube.com/watch?v=dQw4w9WgXcQ`,
+        `${prefix}menu downloader`,
+      ],
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -23,6 +49,7 @@ export async function handleDownloaderSuiteCommand(ctx: CommandExecutionContext)
     query,
     userPhone: senderPhone,
     isHd: name === 'ytmp4hd',
+    prefix,
   };
 
   const result = downloaderQueue

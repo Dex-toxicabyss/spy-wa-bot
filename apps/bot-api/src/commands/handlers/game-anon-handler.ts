@@ -1,3 +1,12 @@
+import {
+  checkTwoStepConfirmation,
+  formatNumber,
+  formatWibTime,
+  maskPhone,
+  spyCard,
+  spyEmptyList,
+  spyUsageError,
+} from '../../core/formatter.js';
 import { handleMaxInteractiveGame } from '../../services/interactive-games.js';
 import { handleConfessCommand } from '../anonymous/confess-handler.js';
 import type { CommandExecutionContext } from '../context.js';
@@ -5,15 +14,23 @@ import type { CommandExecutionContext } from '../context.js';
 export async function handleGameCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, args, rawArgs, adapter, senderPhone, gameEngine, store, user, config } = ctx;
   const name = command.name;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
 
   if (name === 'gamemode') {
-    const msg = [
-      `🎮 *Mode Game SPY Bot (Redis State Engine)*`,
-      `• Jawab langsung tanpa prefix *${prefix}* saat sesi aktif!`,
-      `• Fuzzy matching otomatis menerima typo ringan.`,
-      `• Ketik *${prefix}hint* untuk petunjuk (60% tersamar) atau *${prefix}nyerah* untuk menyerah.`,
-    ].join('\n');
+    const msg = spyCard({
+      title: 'PANDUAN GAME',
+      badge: 'REDIS ENGINE',
+      sections: [
+        {
+          lines: [
+            `• Jawab langsung tanpa prefix \`${prefix}\` saat sesi game aktif.`,
+            '• Pencocokan jawaban mendukung toleransi typo ringan.',
+            `• Bantuan: \`${prefix}hint\` (petunjuk) atau \`${prefix}nyerah\` (akhiri sesi).`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}tebakkata atau ${prefix}family100 untuk mulai bermain.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -21,11 +38,28 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
   if (name === 'hint') {
     const session = await gameEngine.getSession(senderPhone);
     if (!session) {
-      const msg = `ℹ️ Tidak ada sesi game aktif. Mulai dengan *${prefix}tebakkata* atau *${prefix}family100*.`;
+      const msg = spyEmptyList({
+        title: 'SESI GAME',
+        description: 'Tidak ada sesi kuis aktif pada akun kamu saat ini.',
+        nextCommand: `${prefix}tebakkata`,
+        footer: `Mulai ronde baru dengan ${prefix}tebakkata atau ${prefix}family100.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = `💡 *Petunjuk (${session.gameType}):* \`${session.clue}\``;
+    const msg = spyCard({
+      title: 'PETUNJUK GAME',
+      badge: session.gameType.toUpperCase(),
+      sections: [
+        {
+          lines: [
+            `• Pola Jawaban: \`${session.clue}\``,
+            `• Sisa Percobaan: *${session.attemptsLeft} kali*`,
+          ],
+        },
+      ],
+      footer: `Kirim tebakan langsung tanpa tanda ${prefix}.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -33,7 +67,12 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
   if (name === 'nyerah') {
     const session = await gameEngine.getSession(senderPhone);
     if (!session) {
-      const msg = 'ℹ️ Kamu tidak sedang berada di sesi game mana pun.';
+      const msg = spyEmptyList({
+        title: 'SESI GAME',
+        description: 'Kamu tidak sedang mengikuti sesi kuis apa pun saat ini.',
+        nextCommand: `${prefix}tebakkata`,
+        footer: `Ketik ${prefix}tebakkata untuk memulai permainan baru.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -42,7 +81,19 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
       session.gameType === 'family100'
         ? session.answersPool.join(', ')
         : session.answer;
-    const msg = `🏳️ Sesi *${session.gameType}* diakhiri. Jawaban benar: *${ans}*`;
+    const msg = spyCard({
+      title: 'SESI DIAKHIRI',
+      badge: session.gameType.toUpperCase(),
+      sections: [
+        {
+          lines: [
+            'Sesi dihentikan atas permintaan pemain.',
+            `• Kunci Jawaban: *${ans}*`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}${session.gameType} untuk membuka soal baru.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -54,7 +105,20 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
     if (won) {
       await store.updateUser(user.phone, { pointsDelta: 80, expDelta: 20 });
     }
-    const msg = `🪙 Hasil lemparan: *${flip.toUpperCase()}*! ${won ? 'Menang +80 Points!' : 'Coba lagi!'}`;
+    const msg = spyCard({
+      title: 'LEMMPAR KOIN',
+      badge: won ? 'MENANG' : 'COBA LAGI',
+      sections: [
+        {
+          lines: [
+            `• Pilihanmu: *${pick.toUpperCase()}*`,
+            `• Hasil Koin: *${flip.toUpperCase()}*`,
+            `• Hadiah: ${won ? '*+80 Points* & *+20 EXP*' : '0 Points'}`,
+          ],
+        },
+      ],
+      footer: `Contoh cepat: ${prefix}coinflip head atau ${prefix}coinflip tail.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -65,17 +129,23 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
   }
 
   const session = await gameEngine.startGame(senderPhone, name, rawArgs.trim());
-  const extra =
-    session.gameType === 'family100'
-      ? `\nTotal jawaban tersembunyi: *${session.answersPool.length}*`
-      : '';
-  const msg = [
-    `╭───「 GAME: ${session.gameType.toUpperCase()} 」`,
-    `│ ${session.question}${extra}`,
-    `│ Hadiah: +${session.rewardPoints} Points | Batas: 75s`,
-    `╰────────────────────`,
-    `Balas langsung dengan jawabanmu tanpa tanda *${prefix}*!`,
-  ].join('\n');
+  const msg = spyCard({
+    title: `GAME ${session.gameType.toUpperCase()}`,
+    badge: `+${formatNumber(session.rewardPoints)} PTS`,
+    sections: [
+      {
+        lines: [
+          session.question,
+          session.gameType === 'family100'
+            ? `• Jumlah Jawaban: *${session.answersPool.length} jawaban*`
+            : null,
+          `• Hadiah: *+${formatNumber(session.rewardPoints)} Points* | *+${formatNumber(session.rewardExp)} EXP*`,
+          `• Kesempatan: *${session.attemptsLeft} kali* • Batas 75 detik`,
+        ],
+      },
+    ],
+    footer: `Balas langsung tanpa tanda ${prefix} • Ketik ${prefix}hint untuk bantuan.`,
+  });
   await adapter.sendText(senderPhone, msg);
   return msg;
 }
@@ -83,15 +153,28 @@ export async function handleGameCommand(ctx: CommandExecutionContext): Promise<s
 export async function handleAnonymousCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, args, rawArgs, adapter, senderPhone, anonService, store, user, config } = ctx;
   const name = command.name;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
+  const ns = ctx.botId ?? 'main';
 
   if (name === 'anonymous') {
     const active = await anonService.getActiveSession(senderPhone);
-    const msg = [
-      `🎭 *Anonymous Chat SPY (Redis Matchmaker)*`,
-      `• Status kamu: *${active ? active.status : 'TIDAK TERHUBUNG'}*`,
-      `• Perintah: *${prefix}start*, *${prefix}next*, *${prefix}stop*, *${prefix}sendprofile*, *${prefix}setgender*`,
-    ].join('\n');
+    const msg = spyCard({
+      title: 'ANONYMOUS CHAT',
+      badge: active ? active.status : 'IDLE',
+      sections: [
+        {
+          lines: [
+            `• Status Sesi: *${active ? active.status : 'Belum Terhubung'}*`,
+            `• Cari Partner: \`${prefix}start\``,
+            `• Lewati Partner: \`${prefix}next\``,
+            `• Hentikan / Blokir: \`${prefix}stop\``,
+            `• Tukar Profil: \`${prefix}sendprofile\``,
+            `• Atur Gender: \`${prefix}setgender <male|female|any>\``,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}start untuk langsung mencari teman ngobrol acak.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -101,15 +184,51 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
     if (match.status === 'CHATTING' && match.partnerPhone) {
       await adapter.sendText(
         senderPhone,
-        `🎭 *Partner ditemukan!* Kamu sekarang terhubung secara anonim. Kirim pesan apa saja tanpa prefix, atau ketik *${prefix}stop*.`,
+        spyCard({
+          title: 'PARTNER DITEMUKAN',
+          badge: 'ANONIM',
+          sections: [
+            {
+              lines: [
+                'Koneksi obrolan acak sudah aktif!',
+                'Kirim pesan biasa tanpa prefix untuk mulai berbincang.',
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}next untuk ganti partner atau ${prefix}stop untuk selesai.`,
+        }),
       );
       await adapter.sendText(
         match.partnerPhone,
-        `🎭 *Partner ditemukan!* Kamu terhubung dengan pengguna acak. Ketik pesan untuk menyapa!`,
+        spyCard({
+          title: 'PARTNER DITEMUKAN',
+          badge: 'ANONIM',
+          sections: [
+            {
+              lines: [
+                'Kamu terhubung secara anonim dengan pengguna lain.',
+                'Ketik sapaan pertamamu langsung di chat ini!',
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}stop kapan saja jika ingin mengakhiri obrolan.`,
+        }),
       );
       return `Dipasangkan dengan ${match.partnerPhone}`;
     }
-    const msg = `⏳ Kamu masuk ke antrean *anon:queue*. Menunggu partner berikutnya mengetik *${prefix}start*...`;
+    const msg = spyCard({
+      title: 'ANTREAN ANONYMOUS',
+      badge: 'MENUNGGU',
+      sections: [
+        {
+          lines: [
+            'Kamu masuk antrean pencocokan partner anonim.',
+            `• Waktu Masuk: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: `Partner berikutnya yang mengetik ${prefix}start akan otomatis tersambung.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -118,18 +237,38 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
     const stopped = await anonService.stopMatch(senderPhone);
     if (!stopped.ended) {
       await store.updateUser(user.phone, { confessBlocked: true });
-      const msg =
-        '🛡️ Penerimaan Anonymous / Menfess / Confess dihentikan & diblokir untuk nomor kamu. Ketik *!confess unblock* untuk membuka kembali.';
+      const msg = spyCard({
+        title: 'ANONIM & MENFESS DIBLOKIR',
+        badge: 'NONAKTIF',
+        sections: [
+          {
+            lines: [
+              'Penerimaan Anonymous Chat & Menfess / Confess dihentikan untuk nomor kamu.',
+              `• Diubah Pada: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}confess unblock kapan saja untuk membuka kembali.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (stopped.partnerPhone) {
       await adapter.sendText(
         stopped.partnerPhone,
-        `👋 Partner mengakhiri sesi Anonymous Chat. Ketik *${prefix}start* untuk mencari partner baru.`,
+        spyCard({
+          title: 'SESI ANONIM BERAKHIR',
+          sections: [{ lines: ['Partner memilih mengakhiri obrolan ini.'] }],
+          footer: `Ketik ${prefix}start untuk mencari partner baru.`,
+        }),
       );
     }
-    const msg = '✅ Sesi Anonymous Chat dihentikan.';
+    const msg = spyCard({
+      title: 'SESI ANONIM DIHENTIKAN',
+      badge: 'SELESAI',
+      sections: [{ lines: ['Obrolan anonim telah ditutup dengan aman.'] }],
+      footer: `Ketik ${prefix}start jika ingin mencari partner baru lagi.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -139,14 +278,28 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
     if (stopped.partnerPhone) {
       await adapter.sendText(
         stopped.partnerPhone,
-        `🔄 Partner berpindah ke obrolan lain. Ketik *${prefix}start* untuk mencari partner baru.`,
+        spyCard({
+          title: 'PARTNER BERPINDAH',
+          sections: [{ lines: ['Partner sebelumnya berpindah ke ruang obrolan lain.'] }],
+          footer: `Ketik ${prefix}start untuk mencari partner baru.`,
+        }),
       );
     }
     const nextMatch = await anonService.startMatch(senderPhone);
     const msg =
       nextMatch.status === 'CHATTING'
-        ? '🔄 Terhubung dengan partner baru! Sapa sekarang.'
-        : '⏳ Mencari partner baru di antrean...';
+        ? spyCard({
+            title: 'PARTNER BARU TERHUBUNG',
+            badge: 'ANONIM',
+            sections: [{ lines: ['Sapa partner barumu langsung di chat ini!'] }],
+            footer: `Ketik ${prefix}next untuk lewati atau ${prefix}stop untuk berhenti.`,
+          })
+        : spyCard({
+            title: 'MENCARI PARTNER BARU',
+            badge: 'ANTREAN',
+            sections: [{ lines: ['Kamu ditempatkan di antrean pencarian partner baru.'] }],
+            footer: `Menunggu pemain lain menjalankan ${prefix}start.`,
+          });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -154,12 +307,23 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
   if (name === 'setgender') {
     const g = (args[0] || '').toLowerCase();
     if (g !== 'male' && g !== 'female' && g !== 'any') {
-      const msg = `Gunakan: *${prefix}setgender <male|female|any>*`;
+      const msg = spyUsageError({
+        command: 'setgender',
+        prefix,
+        reason: 'Preferensi gender harus berupa salah satu dari male, female, atau any.',
+        usage: `${prefix}setgender <male|female|any>`,
+        examples: [`${prefix}setgender female`, `${prefix}setgender any`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     await store.updateUser(user.phone, { gender: g });
-    const msg = `✅ Preferensi gender Anonymous Chat diatur ke *${g}*.`;
+    const msg = spyCard({
+      title: 'PREFERENSI GENDER DISIMPAN',
+      badge: g.toUpperCase(),
+      sections: [{ lines: [`• Filter Partner: *${g}*`] }],
+      footer: `Ketik ${prefix}start untuk mulai mencari partner.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -167,7 +331,12 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
   if (name === 'sendprofile' || name === 'setuju') {
     const res = await anonService.agreeProfileShare(senderPhone);
     if (!res.partnerPhone) {
-      const msg = 'ℹ️ Kamu harus berada di sesi CHATTING aktif untuk membagikan profil.';
+      const msg = spyEmptyList({
+        title: 'TUKAR PROFIL ANONIM',
+        description: 'Kamu harus sedang tersambung dalam sesi CHATTING aktif terlebih dahulu.',
+        nextCommand: `${prefix}start`,
+        footer: `Ketik ${prefix}start untuk memulai sesi obrolan.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -175,19 +344,58 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
       const partner = await store.getUserByPhone(res.partnerPhone);
       await adapter.sendText(
         senderPhone,
-        `🤝 *Profil Dibuka!* Partner: ${partner?.pushName ?? res.partnerPhone} (${res.partnerPhone})`,
+        spyCard({
+          title: 'PROFIL SALING DIBUKA',
+          badge: 'TERKONFIRMASI',
+          sections: [
+            {
+              lines: [
+                `• Nama Partner: *${partner?.pushName ?? res.partnerPhone}*`,
+                `• Nomor WA: \`${res.partnerPhone}\``,
+              ],
+            },
+          ],
+          footer: 'Lanjutkan komunikasi secara langsung atau tutup sesi kapan saja.',
+        }),
       );
       await adapter.sendText(
         res.partnerPhone,
-        `🤝 *Profil Dibuka!* Partner: ${user.pushName} (${user.phone})`,
+        spyCard({
+          title: 'PROFIL SALING DIBUKA',
+          badge: 'TERKONFIRMASI',
+          sections: [
+            {
+              lines: [
+                `• Nama Partner: *${user.pushName}*`,
+                `• Nomor WA: \`${user.phone}\``,
+              ],
+            },
+          ],
+          footer: 'Kedua pihak telah menyetujui pertukaran identitas.',
+        }),
       );
       return 'Profil saling dibagikan';
     }
     await adapter.sendText(
       res.partnerPhone,
-      `🤝 Partner ingin bertukar profil! Ketik *${prefix}setuju* jika kamu bersedia.`,
+      spyCard({
+        title: 'PERMINTAAN TUKAR PROFIL',
+        sections: [{ lines: ['Partner anonim mengajak saling membuka profil WhatsApp.'] }],
+        footer: `Ketik ${prefix}setuju jika kamu menyetujui permintaan ini.`,
+      }),
     );
-    const msg = `📩 Permintaan tukar profil dikirim. Menunggu partner mengetik *${prefix}setuju*.`;
+    const msg = spyCard({
+      title: 'PERMINTAAN DIKIRIM',
+      sections: [
+        {
+          lines: [
+            'Permintaan tukar profil telah diteruskan ke partnermu.',
+            `• Status: Menunggu konfirmasi \`${prefix}setuju\``,
+          ],
+        },
+      ],
+      footer: 'Profil tidak akan terbuka sebelum partner ikut menyetujui.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -195,14 +403,54 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
   if (name === 'reportpartner') {
     const stopped = await anonService.stopMatch(senderPhone);
     const reason = rawArgs.trim() || 'Perilaku tidak pantas';
-    const msg = `🚨 Laporan terhadap partner (${stopped.partnerPhone ?? 'sesi terakhir'}) dengan alasan "${reason}" dicatat dan sesi dihentikan.`;
+    const msg = spyCard({
+      title: 'LAPORAN ANONIM DICATAT',
+      badge: 'MODERASI',
+      sections: [
+        {
+          lines: [
+            `• Target Sesi: ${stopped.partnerPhone ? maskPhone(stopped.partnerPhone) : 'Sesi Terakhir'}`,
+            `• Alasan: "${reason}"`,
+            '• Tindakan: Sesi langsung dihentikan & laporan masuk Audit Log.',
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}start kapan saja jika ingin mencari partner baru.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'resetanonymous') {
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${senderPhone}`,
+      command: 'resetanonymous',
+      prefix,
+      args,
+      title: 'KONFIRMASI RESET SESI ANONIM',
+      impactSummary: [
+        'Seluruh antrean tunggu dan sesi Anonymous Chat aktif akan diputus paksa secara global.',
+      ],
+      riskLevel: 'HIGH',
+    });
+    if (!gate.confirmed) {
+      await adapter.sendText(senderPhone, gate.promptCard!);
+      return gate.promptCard!;
+    }
     const cleared = await anonService.resetAll();
-    const msg = `🧹 Seluruh antrean dan ${cleared} sesi Anonymous Chat telah direset.`;
+    const msg = spyCard({
+      title: 'OWNER • RESET ANONYMOUS',
+      badge: `${formatNumber(cleared)} SESI`,
+      sections: [
+        {
+          lines: [
+            `• Sesi & Antrean Direset: *${formatNumber(cleared)}*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Antrean matchmaker anonim kini kembali bersih.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -211,5 +459,12 @@ export async function handleAnonymousCommand(ctx: CommandExecutionContext): Prom
     return handleConfessCommand(ctx);
   }
 
-  return 'Anonymous selesai';
+  const fallback = spyCard({
+    title: 'ANONYMOUS SUITE',
+    badge: `${prefix}${name}`,
+    sections: [{ lines: [`Perintah anonim \`${prefix}${name}\` siap digunakan.`] }],
+    footer: `Ketik ${prefix}anonymous untuk melihat daftar lengkap perintah anonim.`,
+  });
+  await adapter.sendText(senderPhone, fallback);
+  return fallback;
 }

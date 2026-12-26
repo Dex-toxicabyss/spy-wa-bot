@@ -216,7 +216,7 @@ export class MemoryBotStore implements BotStore {
 
     this.autoResponMap.set('halo spy', {
       keyword: 'halo spy',
-      reply: `Halo! Ketik *!menu* untuk melihat seluruh ${this.commands.size} perintah SPY WA Bot.`,
+      reply: `Halo! Ketik *{prefix}menu* untuk melihat seluruh ${this.commands.size} perintah SPY WA Bot.`,
       createdBy: '6281234567890',
       createdAt: new Date(now - 86_400_000).toISOString(),
     });

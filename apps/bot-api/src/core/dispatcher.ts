@@ -1,7 +1,14 @@
-import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WASocket } from 'baileys';
 import type { LogExecutionStatus, MessageLogDto, MetaWebhookPayload } from '@spy/shared';
 import { AdapterCapabilityError, type MessagingAdapter } from '../adapters/types.js';
 import type { CommandExecutionContext } from '../commands/context.js';
+import {
+  formatNumber,
+  formatWibTime,
+  spyCard,
+  spyCooldownError,
+  spyPaywall,
+} from './formatter.js';
 import {
   handleFunCommand,
   handleRamalanCommand,
@@ -219,7 +226,19 @@ export class CommandDispatcher {
     };
 
     if (user.banned && !isOwner) {
-      const msg = `🚫 Akun kamu diblokir: ${user.banReason ?? 'Melanggar ketentuan layanan.'}`;
+      const msg = spyCard({
+        title: 'AKUN DIBLOKIR',
+        sections: [
+          {
+            lines: [
+              `• Status: *Akses Dibatasi*`,
+              `• Alasan: ${user.banReason ?? 'Melanggar ketentuan penggunaan bot.'}`,
+              `• Waktu: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Hubungi Owner melalui ${config.prefix}owner jika butuh peninjauan.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('BANNED', null, null, msg, null);
     }
@@ -229,8 +248,9 @@ export class CommandDispatcher {
     if (!isPrefixed) {
       const autoRespon = await activeStore.findAutoRespon(rawText);
       if (autoRespon) {
-        await adapter.sendText(input.senderPhone, autoRespon.reply, input.waMessageId);
-        return finalize('AUTO_RESPON', null, null, autoRespon.reply, true);
+        const renderedReply = autoRespon.reply.replaceAll('{prefix}', config.prefix);
+        await adapter.sendText(input.senderPhone, renderedReply, input.waMessageId);
+        return finalize('AUTO_RESPON', null, null, renderedReply, true);
       }
 
       const relay = await this.anonService.relayMessage(input.senderPhone, rawText, adapter);
@@ -239,12 +259,16 @@ export class CommandDispatcher {
           'ANON_RELAY',
           'anon_relay',
           'ANONYMOUS',
-          `Relayed to ${relay.partnerPhone}`,
+          `Pesan anonim diteruskan ke ${relay.partnerPhone}`,
           true,
         );
       }
 
-      const gameEval = await this.gameEngine.evaluateGuess(input.senderPhone, rawText);
+      const gameEval = await this.gameEngine.evaluateGuess(
+        input.senderPhone,
+        rawText,
+        config.prefix,
+      );
       if (gameEval.handled) {
         if (gameEval.pointsAwarded || gameEval.expAwarded) {
           await activeStore.updateUser(user.phone, {
@@ -255,33 +279,82 @@ export class CommandDispatcher {
         if (gameEval.replyText) {
           await adapter.sendText(input.senderPhone, gameEval.replyText, input.waMessageId);
         }
-        return finalize('GAME_ANSWER', 'game_guess', 'GAME', gameEval.replyText ?? 'OK', true);
+        return finalize(
+          'GAME_ANSWER',
+          'game_guess',
+          'GAME',
+          gameEval.replyText ?? 'Jawaban game dievaluasi.',
+          true,
+        );
       }
 
       if (
         rootState.autochatai &&
         rawText.toLowerCase().includes(config.botName.toLowerCase())
       ) {
-        const aiReply = `🤖 *${config.botName} AI:* Hai ${user.pushName}! Ada yang bisa dibantu? Ketik *${config.prefix}menu* untuk daftar fitur atau *${config.prefix}ai <tanya>*.`;
+        const aiReply = spyCard({
+          title: `${config.botName} AI`,
+          badge: 'ASISTEN',
+          sections: [
+            {
+              lines: [
+                `Hai *${user.pushName}*, ada yang bisa dibantu?`,
+                `• Daftar Fitur: \`${config.prefix}menu\``,
+                `• Tanya AI: \`${config.prefix}ai <pertanyaan>\``,
+              ],
+            },
+          ],
+          footer: `Ketik ${config.prefix}menu untuk menjelajahi seluruh fitur.`,
+        });
         await adapter.sendText(input.senderPhone, aiReply, input.waMessageId);
         return finalize('AUTO_RESPON', 'autochatai', 'MAIN', aiReply, true);
       }
 
-      return finalize('SUCCESS', null, null, 'Pesan non-command diabaikan', true);
+      return finalize('SUCCESS', null, null, 'Pesan non-command diabaikan.', true);
     }
 
     if (rootState.onlygroup && !isGroup && !isOwner) {
-      const msg = '👥 Mode *Only Group* aktif: bot hanya melayani perintah di dalam grup.';
+      const msg = spyCard({
+        title: 'MODE GRUP AKTIF',
+        sections: [
+          {
+            lines: [
+              'Bot saat ini hanya melayani perintah di dalam obrolan grup.',
+              `• Ruang Saat Ini: *Chat Pribadi*`,
+              `• Akses: *Khusus Grup*`,
+            ],
+          },
+        ],
+        footer: `Kirim perintah di grup terdaftar atau hubungi ${config.prefix}owner.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
     if (rootState.onlyindo && !input.senderPhone.startsWith('62') && !isOwner) {
-      const msg = '🌏 Mode *Only Indonesia* aktif (+62).';
+      const msg = spyCard({
+        title: 'PEMBATASAN WILAYAH',
+        badge: '+62',
+        sections: [
+          {
+            lines: [
+              'Mode *Only Indonesia (+62)* sedang aktif pada bot ini.',
+              'Hanya nomor berkode negara Indonesia yang diizinkan.',
+            ],
+          },
+        ],
+        footer: `Hubungi Owner untuk informasi akses global.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
     if (rootState.pconlyprem && !isGroup && !user.premium && !isOwner) {
-      const msg = '⭐ Obrolan pribadi bot dikhususkan untuk member Premium.';
+      const msg = spyPaywall({
+        command: 'menu',
+        prefix: config.prefix,
+        requiredTier: 'PRO',
+        currentCredits: user.points,
+        perkHighlight: 'Akses penuh seluruh perintah di Chat Pribadi + kuota limit bebas pakai.',
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
@@ -292,35 +365,90 @@ export class CommandDispatcher {
       input.replyJid &&
       !rootState.allowedGroups.includes(input.replyJid)
     ) {
-      const msg = '🚫 Grup ini belum masuk daftar izin *!layani* bot.';
+      const msg = spyCard({
+        title: 'GRUP BELUM DIIZINKAN',
+        sections: [
+          {
+            lines: [
+              `Grup ini belum masuk daftar izin *${config.prefix}layani* bot.`,
+              `• Group JID: \`${input.replyJid}\``,
+            ],
+          },
+          {
+            heading: 'Aktivasi Grup',
+            lines: [`Minta Owner menjalankan \`${config.prefix}layani\` di grup ini.`],
+          },
+        ],
+        footer: `Ketik ${config.prefix}owner untuk menghubungi pengelola bot.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
     if (isGroup && !isOwner && grpState && grpState.sewaExpiresAt === null && rootState.modesewa === 'warn') {
-      const msg = '⏳ Grup ini belum menyewa bot (*modesewa*). Hubungi Owner.';
+      const msg = spyCard({
+        title: 'MASA SEWA BELUM AKTIF',
+        sections: [
+          {
+            lines: [
+              'Grup ini belum memiliki paket sewa aktif (*modesewa*).',
+              `• Cek Status: \`${config.prefix}ceksewa\``,
+            ],
+          },
+        ],
+        footer: `Hubungi Owner lewat ${config.prefix}sewa untuk mengaktifkan grup.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
 
     if (config.maintenanceMode && !isOwner) {
-      const msg = '🛠️ Bot sedang dalam pemeliharaan (Maintenance Mode).';
+      const msg = spyCard({
+        title: 'PEMELIHARAAN SISTEM',
+        badge: 'MAINTENANCE',
+        sections: [
+          {
+            lines: [
+              `${config.botName} sedang dalam pemeliharaan berkala oleh Owner.`,
+              `• Waktu Cek: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: 'Silakan coba kembali beberapa saat lagi.',
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
     if (config.mode === 'self' && !isOwner) {
-      const msg = '🔒 Bot sedang dalam *Self Mode* (khusus Owner).';
+      const msg = spyCard({
+        title: 'SELF MODE AKTIF',
+        sections: [
+          {
+            lines: [
+              'Bot sedang beroperasi dalam mode privat (*Self Mode*).',
+              'Hanya nomor Owner terdaftar yang dapat mengeksekusi perintah.',
+            ],
+          },
+        ],
+        footer: `Hubungi ${config.prefix}owner untuk informasi status operasional.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
     if (config.mode === 'onlypremium' && !user.premium && !isOwner) {
-      const msg = '⭐ Bot sedang dalam mode *Only Premium*.';
+      const msg = spyPaywall({
+        command: 'menu',
+        prefix: config.prefix,
+        requiredTier: 'PRO',
+        currentCredits: user.points,
+        perkHighlight: 'Mode Only Premium sedang aktif — buka akses PRO/ULTIMATE untuk terus memakai bot.',
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', null, null, msg, true);
     }
 
     const withoutPrefix = rawText.slice(config.prefix.length).trim();
     if (!withoutPrefix) {
-      return finalize('SUCCESS', null, null, 'Prefix kosong', true);
+      return finalize('SUCCESS', null, null, 'Prefix tanpa perintah diabaikan.', true);
     }
 
     const parts = withoutPrefix.split(/\s+/);
@@ -330,13 +458,44 @@ export class CommandDispatcher {
 
     const cmd = await activeStore.getCommand(cmdToken);
     if (!cmd) {
-      const msg = `❓ Command *${config.prefix}${cmdToken}* tidak dikenal. Ketik *${config.prefix}menu* untuk melihat daftar perintah.`;
+      const msg = spyCard({
+        title: 'PERINTAH TIDAK DIKENAL',
+        badge: `${config.prefix}${cmdToken}`,
+        sections: [
+          {
+            lines: [
+              `Perintah \`${config.prefix}${cmdToken}\` tidak terdaftar di katalog ${config.botName}.`,
+              `• Prefix Aktif: \`${config.prefix}\``,
+            ],
+          },
+          {
+            heading: 'Saran Cepat',
+            lines: [
+              `• Daftar Lengkap: \`${config.prefix}menu\``,
+              `• Cek Profil: \`${config.prefix}profile\``,
+            ],
+          },
+        ],
+        footer: `Ketik ${config.prefix}menu untuk melihat seluruh perintah tersedia.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('ERROR', cmdToken, null, msg, null);
     }
 
     if (!cmd.enabled) {
-      const msg = `⛔ Command *${config.prefix}${cmd.name}* sedang dinonaktifkan oleh admin.`;
+      const msg = spyCard({
+        title: 'PERINTAH DINONAKTIFKAN',
+        badge: `${config.prefix}${cmd.name}`,
+        sections: [
+          {
+            lines: [
+              `Perintah \`${config.prefix}${cmd.name}\` sedang dinonaktifkan oleh admin.`,
+              `• Kategori: *${cmd.category}*`,
+            ],
+          },
+        ],
+        footer: `Ketik ${config.prefix}menu untuk memilih perintah lain.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
     }
@@ -346,16 +505,29 @@ export class CommandDispatcher {
         throw new AdapterCapabilityError(
           cmd.name,
           cmd.unavailableReason ??
-            `Command ${config.prefix}${cmd.name} membutuhkan Baileys WebSocket adapter.`,
+            `Perintah ${config.prefix}${cmd.name} membutuhkan Baileys WebSocket adapter.`,
         );
       }
     } catch (err) {
       if (err instanceof AdapterCapabilityError) {
-        const msg = [
-          `⚠️ *Adapter Baileys Diperlukan*`,
-          `Command *${config.prefix}${err.commandName}* (${cmd.category}) tidak didukung oleh Meta WhatsApp Cloud API resmi.`,
-          `Alasan: ${err.message}`,
-        ].join('\n');
+        const msg = spyCard({
+          title: 'Adapter Baileys Diperlukan',
+          badge: `${config.prefix}${err.commandName}`,
+          sections: [
+            {
+              lines: [
+                `• Kategori: *${cmd.category}*`,
+                `• Status Cloud API: *Tidak Didukung*`,
+                `• Alasan: ${err.message}`,
+              ],
+            },
+            {
+              heading: 'Solusi Koneksi',
+              lines: ['Hubungkan sesi WhatsApp Web di menu Link Device (Baileys Adapter) Dashboard.'],
+            },
+          ],
+          footer: `Ketik ${config.prefix}status untuk mengecek adapter aktif saat ini.`,
+        });
         await adapter.sendText(input.senderPhone, msg, input.waMessageId);
         return finalize('ADAPTER_UNSUPPORTED', cmd.name, cmd.category, msg, false);
       }
@@ -363,13 +535,44 @@ export class CommandDispatcher {
     }
 
     if (cmd.accessLevel === 'owner' && !isOwner) {
-      const msg = `🔐 Command *${config.prefix}${cmd.name}* hanya dapat dijalankan oleh Owner.`;
+      const msg = spyCard({
+        title: 'AKSES KHUSUS OWNER',
+        badge: `${config.prefix}${cmd.name}`,
+        sections: [
+          {
+            lines: [
+              `Perintah \`${config.prefix}${cmd.name}\` dibatasi hanya untuk Owner utama bot.`,
+              `• Level Dibutuhkan: *Owner*`,
+            ],
+          },
+        ],
+        footer: `Ketik ${config.prefix}owner untuk melihat daftar kontak Owner resmi.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
     }
 
     if (cmd.accessLevel === 'registered' && !user.registered && !isOwner) {
-      const msg = `📝 Daftar akun terlebih dahulu dengan *${config.prefix}register <nama>* untuk memakai *${config.prefix}${cmd.name}*.`;
+      const msg = spyCard({
+        title: 'REGISTRASI DIPERLUKAN',
+        badge: `${config.prefix}${cmd.name}`,
+        sections: [
+          {
+            lines: [
+              `Daftar akun terlebih dahulu sebelum menjalankan \`${config.prefix}${cmd.name}\`.`,
+              `• Bonus Daftar: *+250 Points*`,
+            ],
+          },
+          {
+            heading: 'Cara Daftar Cepat',
+            lines: [
+              `\`${config.prefix}register NamaKamu\``,
+              `• Contoh: \`${config.prefix}register Raffa\``,
+            ],
+          },
+        ],
+        footer: `Ketik ${config.prefix}register untuk langsung mengaktifkan akunmu.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
     }
@@ -379,12 +582,28 @@ export class CommandDispatcher {
       (cmd.accessLevel === 'premium' || cmd.minPlan === 'PRO' || cmd.minPlan === 'ULTIMATE')
     ) {
       if (!user.premium && user.vipTier === 'FREE') {
-        const msg = `⭐ Fitur *${config.prefix}${cmd.name}* khusus member Premium (*PRO / ULTIMATE*). Ketik *${config.prefix}buy premium* atau upgrade di dashboard.`;
+        const msg = spyPaywall({
+          command: cmd.name,
+          prefix: config.prefix,
+          requiredTier: cmd.minPlan === 'ULTIMATE' ? 'ULTIMATE' : 'PRO',
+          creditCost: 5000,
+          currentCredits: user.points,
+          perkHighlight:
+            'Akses AI Assistant, Cloud Maker PRO, Poll/Absen Grup, limit harian Unlimited & multiplier 1.5x–2.0x.',
+        });
         await adapter.sendText(input.senderPhone, msg, input.waMessageId);
         return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
       }
       if (cmd.minPlan === 'ULTIMATE' && user.vipTier !== 'ULTIMATE') {
-        const msg = `💎 Fitur *${config.prefix}${cmd.name}* khusus paket *ULTIMATE (Max)*.`;
+        const msg = spyPaywall({
+          command: cmd.name,
+          prefix: config.prefix,
+          requiredTier: 'ULTIMATE',
+          creditCost: 10000,
+          currentCredits: user.points,
+          perkHighlight:
+            'Buka 8 Interactive Games, AutoFarm otomatis 2 jam sekali, multiplier reward 2.0x & kuota bot maksimal.',
+        });
         await adapter.sendText(input.senderPhone, msg, input.waMessageId);
         return finalize('DISABLED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
       }
@@ -393,14 +612,41 @@ export class CommandDispatcher {
     if (!isOwner && cmd.cooldownSeconds > 0) {
       const cd = await activeStore.checkCooldown(input.senderPhone, cmd.name, cmd.cooldownSeconds);
       if (!cd.allowed) {
-        const msg = `⏳ Cooldown *${config.prefix}${cmd.name}*: tunggu ${cd.remainingSeconds} detik lagi.`;
+        const msg = spyCooldownError({
+          command: cmd.name,
+          prefix: config.prefix,
+          remainingSec: cd.remainingSeconds,
+          tierHint: user.premium
+            ? `Status *${user.vipTier}* aktif — jeda standar perintah ini ${cmd.cooldownSeconds} detik untuk menjaga stabilitas.`
+            : `Paket *FREE* terkena jeda ${cmd.cooldownSeconds} detik. Member PRO/ULTIMATE mendapat bonus prioritas & limit Unlimited.`,
+        });
         await adapter.sendText(input.senderPhone, msg, input.waMessageId);
         return finalize('RATE_LIMITED', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
       }
     }
 
     if (!isOwner && !user.premium && cmd.limitCost > 0 && user.limitRemaining < cmd.limitCost) {
-      const msg = `⚡ Limit tidak cukup (butuh ${cmd.limitCost}, sisa ${user.limitRemaining}). Klaim *${config.prefix}daily* atau beli di *${config.prefix}shop*.`;
+      const msg = spyCard({
+        title: 'KUOTA LIMIT HABIS',
+        badge: `${config.prefix}${cmd.name}`,
+        sections: [
+          {
+            lines: [
+              `• Kebutuhan Perintah: *${formatNumber(cmd.limitCost)} Limit*`,
+              `• Sisa Kuota Kamu: *${formatNumber(user.limitRemaining)} Limit*`,
+              `• Saldo Dompet: *${formatNumber(user.points)} Points*`,
+            ],
+          },
+          {
+            heading: 'Isi Ulang Kuota',
+            lines: [
+              `• Klaim Harian Gratis: \`${config.prefix}daily\``,
+              `• Beli Limit (50 Pts/1): \`${config.prefix}buy limit 5\``,
+            ],
+          },
+        ],
+        footer: `Ketik ${config.prefix}upgrade untuk kuota harian Unlimited selamanya.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('INSUFFICIENT_FUNDS', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
     }
@@ -413,6 +659,8 @@ export class CommandDispatcher {
 
     const ctx: CommandExecutionContext = {
       botId: input.botId ?? null,
+      prefix: config.prefix,
+      invokedCommand: cmdToken,
       store: activeStore,
       adapter,
       config,
@@ -449,7 +697,9 @@ export class CommandDispatcher {
       } else {
         switch (cmd.category) {
           case 'MAIN':
-            preview = (await handleMainCommand(ctx)) ?? 'OK';
+            preview =
+              (await handleMainCommand(ctx)) ??
+              `Perintah utama ${config.prefix}${cmd.name} selesai diproses.`;
             break;
           case 'USER':
             preview = await handleUserEconomyCommand(ctx);
@@ -507,20 +757,41 @@ export class CommandDispatcher {
       if (grpState?.levelling) {
         const fresh = await activeStore.getUserByPhone(user.phone);
         if (fresh && computeLevelFromExp(fresh.exp) > user.level) {
-          await adapter
-            .sendText(
-              input.senderPhone,
-              `🎉 *LEVEL UP!* @${user.pushName} naik ke *Level ${fresh.level}*!`,
-            )
-            .catch(() => {});
+          const levelMsg = spyCard({
+            title: 'NAIK LEVEL',
+            badge: `LV ${fresh.level}`,
+            sections: [
+              {
+                lines: [
+                  `• Pemain: *${user.pushName}*`,
+                  `• Progres Level: ${user.level} → *${fresh.level}*`,
+                  `• Total EXP: *${formatNumber(fresh.exp)}*`,
+                ],
+              },
+            ],
+            footer: `Ketik ${config.prefix}profile untuk melihat rincian statistik terbaru.`,
+          });
+          await adapter.sendText(input.senderPhone, levelMsg).catch(() => {});
         }
       }
 
       return finalize('SUCCESS', cmd.name, cmd.category, preview, cmd.cloudApiSupported);
     } catch (err) {
-      const msg = `⚠️ Terjadi kesalahan saat menjalankan *${config.prefix}${cmd.name}*: ${
-        err instanceof Error ? err.message : 'Unknown error'
-      }`;
+      const detail = err instanceof Error ? err.message : 'Kendala internal layanan.';
+      const msg = spyCard({
+        title: 'KENDALA EKSEKUSI',
+        badge: `${config.prefix}${cmd.name}`,
+        sections: [
+          {
+            lines: [
+              `Perintah \`${config.prefix}${cmd.name}\` belum dapat diselesaikan saat ini.`,
+              `• Rincian: ${detail}`,
+              `• Waktu: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Ulangi beberapa saat lagi atau ketik ${config.prefix}report untuk melapor.`,
+      });
       await adapter.sendText(input.senderPhone, msg, input.waMessageId);
       return finalize('ERROR', cmd.name, cmd.category, msg, cmd.cloudApiSupported);
     }

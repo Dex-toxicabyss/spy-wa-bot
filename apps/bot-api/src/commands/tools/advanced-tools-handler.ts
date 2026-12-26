@@ -1,6 +1,14 @@
 import crypto from 'node:crypto';
-import type { WAMessage } from '@whiskeysockets/baileys';
+import type { WAMessage } from 'baileys';
 import sharp from 'sharp';
+import {
+  checkTwoStepConfirmation,
+  formatNumber,
+  formatWibTime,
+  spyCard,
+  spyEmptyList,
+  spyUsageError,
+} from '../../core/formatter.js';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import { renderMakerImagePng, renderTextStickerWebp } from '../../services/media-renderer.js';
 import {
@@ -64,7 +72,7 @@ function getQuotedWaMessage(ctx: CommandExecutionContext): WAMessage | null {
 export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, args, rawArgs, adapter, senderPhone, senderName, config, user } = ctx;
   const name = command.name;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
   const text = rawArgs.trim();
   const ns = ctx.botId ?? 'main';
   const automation = ctx.automation ?? new BaileysAutomationService(null);
@@ -80,29 +88,77 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
     name === 'resetalarm'
   ) {
     if (name === 'resetalarm') {
+      const chatAlarms = rootState.alarms.filter((a) => a.chatId === chatId);
+      const gate = checkTwoStepConfirmation({
+        scopeKey: `${ns}:${chatId}:${senderPhone}`,
+        command: 'resetalarm',
+        prefix,
+        args,
+        title: 'KONFIRMASI RESET ALARM',
+        impactSummary: `*${formatNumber(chatAlarms.length)} alarm harian* pada obrolan ini akan dihapus permanen.`,
+        riskLevel: 'MEDIUM',
+      });
+      if (!gate.confirmed) {
+        await adapter.sendText(senderPhone, gate.promptCard!);
+        return gate.promptCard!;
+      }
       rootState.alarms = rootState.alarms.filter((a) => a.chatId !== chatId);
       await automation.persistState(ns);
-      const msg = '🗑️ Seluruh alarm pada obrolan ini dihapus.';
+      const msg = spyCard({
+        title: 'ALARM DIRESET',
+        badge: `${formatNumber(chatAlarms.length)} DIHAPUS`,
+        sections: [{ lines: [`Seluruh *${formatNumber(chatAlarms.length)} alarm* di obrolan ini telah dihapus.`] }],
+        footer: `Buat alarm baru dengan ${prefix}alarm Sahur|04:15.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (name === 'delalarm' || name === 'disablealarm' || name === 'enablealarm') {
+      if (!text) {
+        const msg = spyUsageError({
+          command: name,
+          prefix,
+          reason: 'Nama alarm target belum dimasukkan.',
+          usage: `${prefix}${name} <nama_alarm>`,
+          examples: [`${prefix}${name} Sahur`, `${prefix}listjadwal`],
+        });
+        await adapter.sendText(senderPhone, msg);
+        return msg;
+      }
       const targetName = text.toLowerCase();
       const idx = rootState.alarms.findIndex(
         (a) => a.chatId === chatId && a.name.toLowerCase() === targetName,
       );
       if (idx === -1) {
-        const msg = `ℹ️ Alarm *"${text}"* tidak ditemukan di chat ini.`;
+        const msg = spyCard({
+          title: 'ALARM TIDAK DITEMUKAN',
+          badge: text.slice(0, 16),
+          sections: [{ lines: [`Alarm *"${text}"* tidak ditemukan pada obrolan ini.`] }],
+          footer: `Cek daftar alarm aktif melalui ${prefix}listjadwal.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
+      const matchedName = rootState.alarms[idx]!.name;
       if (name === 'delalarm') {
         rootState.alarms.splice(idx, 1);
       } else {
         rootState.alarms[idx]!.enabled = name === 'enablealarm';
       }
       await automation.persistState(ns);
-      const msg = `✅ Alarm *"${text}"* ${name === 'delalarm' ? 'dihapus' : name === 'enablealarm' ? 'diaktifkan' : 'dinonaktifkan'}.`;
+      const msg = spyCard({
+        title: name === 'delalarm' ? 'ALARM DIHAPUS' : name === 'enablealarm' ? 'ALARM DIAKTIFKAN' : 'ALARM DINONAKTIFKAN',
+        badge: matchedName,
+        sections: [
+          {
+            lines: [
+              `• Nama Alarm: *${matchedName}*`,
+              `• Status: *${name === 'delalarm' ? 'Dihapus' : name === 'enablealarm' ? 'Aktif' : 'Nonaktif'}*`,
+            ],
+          },
+        ],
+        footer: `Lihat seluruh jadwal obrolan dengan ${prefix}listjadwal.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -111,12 +167,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       ? rawArgs.split('|', 2)
       : [args[1] || 'Alarm', args[0] || ''];
     if (!/^\d{2}:\d{2}$/.test(clockRaw.trim())) {
-      const msg = `Gunakan: *${prefix}alarm <nama>|<HH:mm>* (Contoh: *${prefix}alarm Sahur|04:00*)`;
+      const msg = spyUsageError({
+        command: 'alarm',
+        prefix,
+        reason: 'Format jam alarm tidak dikenali sistem (gunakan HH:mm 24 jam).',
+        usage: `${prefix}alarm <nama>|<HH:mm>`,
+        examples: [`${prefix}alarm Sahur|04:15`, `${prefix}alarm Standup|09:30`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
+    const alarmTitle = alarmNameRaw.trim() || 'Alarm';
     const existing = rootState.alarms.find(
-      (a) => a.chatId === chatId && a.name.toLowerCase() === alarmNameRaw.trim().toLowerCase(),
+      (a) => a.chatId === chatId && a.name.toLowerCase() === alarmTitle.toLowerCase(),
     );
     if (existing) {
       existing.timeHHMM = clockRaw.trim();
@@ -124,7 +187,7 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
     } else {
       rootState.alarms.push({
         id: crypto.randomUUID().slice(0, 6),
-        name: alarmNameRaw.trim(),
+        name: alarmTitle,
         chatId,
         ownerPhone: senderPhone,
         timeHHMM: clockRaw.trim(),
@@ -132,39 +195,121 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       });
     }
     await automation.persistState(ns);
-    const msg = `⏰ Alarm *"${alarmNameRaw.trim()}"* disetel setiap hari jam *${clockRaw.trim()}*.`;
+    const msg = spyCard({
+      title: 'ALARM HARIAN DISIMPAN',
+      badge: `${clockRaw.trim()} WIB`,
+      sections: [
+        {
+          lines: [
+            `• Nama Alarm: *${alarmTitle}*`,
+            `• Jam Berbunyi: *${clockRaw.trim()} WIB*`,
+            '• Status: *Aktif Setiap Hari*',
+          ],
+        },
+      ],
+      footer: `Lihat semua jadwal dengan ${prefix}listjadwal.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'reminder' || name === 'delreminder' || name === 'resetreminder' || name === 'listjadwal') {
     if (name === 'resetreminder') {
+      const chatRems = rootState.reminders.filter((r) => r.chatId === chatId);
+      const gate = checkTwoStepConfirmation({
+        scopeKey: `${ns}:${chatId}:${senderPhone}`,
+        command: 'resetreminder',
+        prefix,
+        args,
+        title: 'KONFIRMASI RESET PENGINGAT',
+        impactSummary: `*${formatNumber(chatRems.length)} pengingat aktif* di obrolan ini akan dihapus permanen.`,
+        riskLevel: 'MEDIUM',
+      });
+      if (!gate.confirmed) {
+        await adapter.sendText(senderPhone, gate.promptCard!);
+        return gate.promptCard!;
+      }
       rootState.reminders = rootState.reminders.filter((r) => r.chatId !== chatId);
       await automation.persistState(ns);
-      const msg = '🗑️ Seluruh pengingat pada obrolan ini dihapus.';
+      const msg = spyCard({
+        title: 'PENGINGAT DIRESET',
+        badge: `${formatNumber(chatRems.length)} DIHAPUS`,
+        sections: [{ lines: [`Seluruh *${formatNumber(chatRems.length)} pengingat* di obrolan ini dihapus.`] }],
+        footer: `Buat pengingat baru via ${prefix}reminder Minum|15|Jangan lupa minum.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (name === 'delreminder') {
+      if (!text) {
+        const msg = spyUsageError({
+          command: 'delreminder',
+          prefix,
+          reason: 'Nama pengingat target yang ingin dihapus belum dimasukkan.',
+          usage: `${prefix}delreminder <nama_pengingat>`,
+          examples: [`${prefix}delreminder Minum`, `${prefix}listjadwal`],
+        });
+        await adapter.sendText(senderPhone, msg);
+        return msg;
+      }
       const target = text.toLowerCase();
+      const beforeLen = rootState.reminders.length;
       rootState.reminders = rootState.reminders.filter(
         (r) => !(r.chatId === chatId && r.name.toLowerCase() === target),
       );
       await automation.persistState(ns);
-      const msg = `🗑️ Pengingat *"${text}"* dihapus (jika ada).`;
+      const removed = beforeLen - rootState.reminders.length;
+      const msg = spyCard({
+        title: removed > 0 ? 'PENGINGAT DIHAPUS' : 'PENGINGAT TIDAK DITEMUKAN',
+        badge: text.slice(0, 16),
+        sections: [
+          {
+            lines: [
+              removed > 0
+                ? `• Pengingat *"${text}"* (${removed} item) telah dihapus.`
+                : `• Tidak ditemukan pengingat bernama *"${text}"* di chat ini.`,
+            ],
+          },
+        ],
+        footer: `Periksa daftar pengingat aktif lewat ${prefix}listjadwal.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     if (name === 'listjadwal') {
       const alarms = rootState.alarms.filter((a) => a.chatId === chatId);
       const rems = rootState.reminders.filter((r) => r.chatId === chatId);
-      const msg = [
-        `📅 *Jadwal Aktif Obrolan Ini*`,
-        `• Alarm (${alarms.length}):`,
-        ...alarms.map((a) => `  - [${a.enabled ? 'ON' : 'OFF'}] *${a.name}* (${a.timeHHMM})`),
-        `• Pengingat (${rems.length}):`,
-        ...rems.map((r) => `  - *${r.name}*: "${r.label}" (${new Date(r.triggerAt).toLocaleTimeString('id-ID')})`),
-      ].join('\n');
+      if (alarms.length === 0 && rems.length === 0) {
+        const msg = spyEmptyList({
+          title: 'JADWAL OBROLAN',
+          description: 'Belum ada alarm maupun pengingat yang terdaftar pada obrolan ini.',
+          nextCommand: `${prefix}alarm Sahur|04:15`,
+          footer: `Atau tambah pengingat cepat dengan ${prefix}reminder Minum|10|Waktunya minum.`,
+        });
+        await adapter.sendText(senderPhone, msg);
+        return msg;
+      }
+      const msg = spyCard({
+        title: 'JADWAL AKTIF OBROLAN',
+        badge: `${formatNumber(alarms.length + rems.length)} ITEM`,
+        sections: [
+          {
+            heading: `Alarm (${alarms.length})`,
+            lines:
+              alarms.length > 0
+                ? alarms.map((a) => `• [${a.enabled ? 'ON' : 'OFF'}] *${a.name}* (${a.timeHHMM} WIB)`)
+                : ['• Tidak ada alarm harian.'],
+          },
+          {
+            heading: `Pengingat (${rems.length})`,
+            lines:
+              rems.length > 0
+                ? rems.map((r) => `• *${r.name}*: "${r.label}" (${formatWibTime(r.triggerAt)})`)
+                : ['• Tidak ada pengingat sementara.'],
+          },
+        ],
+        footer: `Hapus seluruh alarm/pengingat dengan ${prefix}resetalarm atau ${prefix}resetreminder.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -173,21 +318,44 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       : ['Tugas', args[0] || '', args.slice(1).join(' ')];
     const mins = Number.parseInt(minStr.trim(), 10);
     if (!mins || mins < 1) {
-      const msg = `Gunakan: *${prefix}reminder <nama>|<menit>|<pesan>* (Contoh: *${prefix}reminder Deploy|15|Cek server Railway*)`;
+      const msg = spyUsageError({
+        command: 'reminder',
+        prefix,
+        reason: 'Durasi menit pengingat (minimal 1 menit) belum dimasukkan.',
+        usage: `${prefix}reminder <nama>|<menit>|<pesan>`,
+        examples: [
+          `${prefix}reminder Deploy|15|Cek server Railway`,
+          `${prefix}reminder Minum|30|Waktunya minum air`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const triggerAt = Date.now() + mins * 60_000;
+    const remTitle = remName.trim() || 'Tugas';
     rootState.reminders.push({
       id: crypto.randomUUID().slice(0, 6),
-      name: remName.trim(),
+      name: remTitle,
       chatId,
       ownerPhone: senderPhone,
       triggerAt,
-      label: label.trim() || remName.trim(),
+      label: label.trim() || remTitle,
     });
     await automation.persistState(ns);
-    const msg = `🔔 Pengingat *"${remName.trim()}"* aktif untuk *${mins} menit* ke depan (${new Date(triggerAt).toLocaleTimeString('id-ID')}).`;
+    const msg = spyCard({
+      title: 'PENGINGAT AKTIF',
+      badge: `+${mins} MENIT`,
+      sections: [
+        {
+          lines: [
+            `• Nama: *${remTitle}*`,
+            `• Pesan: "${label.trim() || remTitle}"`,
+            `• Waktu Pengiriman: *${formatWibTime(triggerAt)}*`,
+          ],
+        },
+      ],
+      footer: `Lihat seluruh jadwal aktif dengan ${prefix}listjadwal.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -195,7 +363,13 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
   // 2. OCR, RemoveBG, SNOBG
   if (name === 'ocr') {
     if (!ctx.mediaBase64) {
-      const msg = `Kirim atau balas gambar dengan caption *${prefix}ocr* untuk mengekstrak teksnya.`;
+      const msg = spyUsageError({
+        command: 'ocr',
+        prefix,
+        reason: 'Belum ada lampiran gambar untuk dipindai teksnya.',
+        usage: `Kirim/balas foto dengan caption ${prefix}ocr`,
+        examples: [`${prefix}ocr (kirim bersama foto)`, `${prefix}menu tools`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -226,7 +400,12 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
           };
           const extracted = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
           if (extracted) {
-            const msg = `🔍 *Hasil OCR:*\n${extracted}`;
+            const msg = spyCard({
+              title: 'HASIL EKSTRAKSI OCR',
+              badge: 'VISION AI',
+              sections: [{ lines: [extracted] }],
+              footer: 'Salin teks di atas sesuai kebutuhan.',
+            });
             await adapter.sendText(senderPhone, msg);
             return msg;
           }
@@ -236,7 +415,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       }
     }
     const meta = await sharp(cleanBase64Image(ctx.mediaBase64)).metadata().catch(() => null);
-    const msg = `🔍 Gambar diterima (${meta?.width ?? '?'}x${meta?.height ?? '?'} ${meta?.format ?? 'image'}). Set \`GEMINI_API_KEY\` di env untuk ekstraksi teks OCR penuh via Vision AI.`;
+    const msg = spyCard({
+      title: 'METADATA GAMBAR OCR',
+      badge: (meta?.format ?? 'IMAGE').toUpperCase(),
+      sections: [
+        {
+          lines: [
+            `• Dimensi: *${meta?.width ?? '?'} x ${meta?.height ?? '?'} px*`,
+            '• Status AI Vision: Atur `GEMINI_API_KEY` di environment untuk pembacaan teks otomatis.',
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}menu tools untuk alat gambar lainnya.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -261,7 +452,12 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       senderPhone,
       transparentPng,
       'image/png',
-      '🪄 Latar belakang solid berhasil dihapus (PNG transparan).',
+      spyCard({
+        title: 'REMOVE BACKGROUND',
+        badge: 'PNG TRANSPARAN',
+        sections: [{ lines: ['Latar belakang solid berhasil dipisahkan menjadi berkas PNG transparan.'] }],
+        footer: `Ubah ke stiker langsung dengan ${prefix}snobg.`,
+      }),
       'removebg.png',
     );
     return 'RemoveBG PNG dikirim';
@@ -292,14 +488,31 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
           audioBuf,
           'audio/mpeg',
           `tts-${lang}.mp3`,
-          `🗣️ *TTS (${lang}):* ${spoken}`,
+          spyCard({
+            title: 'TEXT TO SPEECH',
+            badge: lang.toUpperCase(),
+            sections: [{ lines: [`• Teks: "${spoken}"`] }],
+            footer: `Ketik ${prefix}tts en <teks> untuk suara bahasa Inggris.`,
+          }),
         );
         return 'Audio TTS MP3 dikirim';
       }
     } catch {
       // fallback text notice
     }
-    const fallback = `🗣️ *TTS (${lang}):* "${spoken}" (Endpoint audio Google sedang tidak terjangkau).`;
+    const fallback = spyCard({
+      title: 'TEXT TO SPEECH',
+      badge: `${lang.toUpperCase()} • OFFLINE`,
+      sections: [
+        {
+          lines: [
+            `• Teks: "${spoken}"`,
+            '• Status: Layanan suara Google sedang tidak dapat dijangkau host saat ini.',
+          ],
+        },
+      ],
+      footer: `Coba ulangi ${prefix}tts ${lang} <teks> beberapa saat lagi.`,
+    });
     await adapter.sendText(senderPhone, fallback);
     return fallback;
   }
@@ -313,7 +526,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       if (tiny.ok) {
         const shortUrl = (await tiny.text()).trim();
         if (shortUrl.startsWith('http')) {
-          const msg = `🔗 *Shortlink:* ${shortUrl}\nAsal: ${url}`;
+          const msg = spyCard({
+            title: 'TAUTAN DIPERPENDEK',
+            badge: 'TINYURL',
+            sections: [
+              {
+                lines: [
+                  `• Tautan Pendek: ${shortUrl}`,
+                  `• Tautan Asal: ${url}`,
+                ],
+              },
+            ],
+            footer: `Buat tautan lain dengan ${prefix}shortlink <url>.`,
+          });
           await adapter.sendText(senderPhone, msg);
           return msg;
         }
@@ -322,7 +547,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       // fallback deterministic hash
     }
     const code = crypto.createHash('sha1').update(url).digest('hex').slice(0, 7);
-    const msg = `🔗 Shortlink offline fallback: https://spy.link/${code} -> ${url}`;
+    const msg = spyCard({
+      title: 'SHORTLINK LOKAL',
+      badge: code,
+      sections: [
+        {
+          lines: [
+            `• Kode Ringkas: \`https://spy.link/${code}\``,
+            `• Target Asal: ${url}`,
+          ],
+        },
+      ],
+      footer: 'Layanan penyingkat eksternal sedang offline; kode deterministik lokal dibuat.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -341,7 +578,24 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       // use rawUrl
     }
     const png = await renderMakerImagePng('banner', pageTitle, senderName);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🖥️ Preview Web: ${rawUrl}`);
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'PRATINJAU SITUS WEB',
+        badge: `${prefix}ssweb`,
+        sections: [
+          {
+            lines: [
+              `• URL: ${rawUrl}`,
+              `• Judul: ${pageTitle}`,
+            ],
+          },
+        ],
+        footer: `Pratinjau dibuat pada ${formatWibTime()}.`,
+      }),
+    );
     return 'Snapshot web dikirim';
   }
 
@@ -360,7 +614,20 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
         if (up.ok) {
           const url = (await up.text()).trim();
           if (url.startsWith('https://')) {
-            const msg = `☁️ *Upload Berhasil:* ${url}`;
+            const msg = spyCard({
+              title: 'UNGGAH MEDIA KE URL',
+              badge: 'CATBOX CDN',
+              sections: [
+                {
+                  lines: [
+                    `• Tautan Langsung: ${url}`,
+                    `• Ukuran: *${formatNumber(Math.round(buf.byteLength / 1024))} KB*`,
+                    `• Waktu: ${formatWibTime()}`,
+                  ],
+                },
+              ],
+              footer: 'Salin tautan di atas untuk dibagikan atau dipakai di tool lain.',
+            });
             await adapter.sendText(senderPhone, msg);
             return msg;
           }
@@ -374,7 +641,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       .update(ctx.mediaBase64 ?? text ?? 'spy')
       .digest('hex')
       .slice(0, 12);
-    const msg = `🔗 *Media Digest:* \`sha256:${digest}\` (${ctx.mediaBase64 ? `${Math.round(ctx.mediaBase64.length * 0.75)} bytes` : text.length + ' chars'})`;
+    const msg = spyCard({
+      title: 'DIGEST MEDIA',
+      badge: 'SHA-256',
+      sections: [
+        {
+          lines: [
+            `• Digest: \`sha256:${digest}\``,
+            `• Ukuran: *${ctx.mediaBase64 ? `${formatNumber(Math.round(ctx.mediaBase64.length * 0.75))} bytes` : `${formatNumber(text.length)} karakter`}*`,
+          ],
+        },
+      ],
+      footer: `Kirim gambar bersama caption ${prefix}tourl untuk mengunggah ke CDN publik.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -389,7 +668,20 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
         : msgId.length >= 28
           ? 'Android / Multi-Device'
           : adapter.channel;
-    const msg = `📱 *Deteksi Perangkat*\n• Perkiraan Klien: *${deviceGuess}*\n• ID Pesan: \`${msgId || '-'}\`\n• Channel: ${adapter.channel}`;
+    const msg = spyCard({
+      title: 'DETEKSI PERANGKAT',
+      badge: adapter.channel.toUpperCase(),
+      sections: [
+        {
+          lines: [
+            `• Perkiraan Klien: *${deviceGuess}*`,
+            `• ID Pesan: \`${msgId || '-'}\``,
+            `• Kanal Koneksi: *${adapter.channel}*`,
+          ],
+        },
+      ],
+      footer: `Balas pesan target lalu ketik ${prefix}cekperangkat untuk meneliti pengirim lain.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -407,15 +699,15 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
             await ctx.baileysSocket.sendMessage(ctx.replyJid, {
               video: buf,
               ptv: name === 'toptv',
-              caption: name === 'ptvtovideo' ? '🎬 Video bulat dikonversi ke video biasa.' : undefined,
+              caption: name === 'ptvtovideo' ? '🎬 Video bulat dikonversi ke video MP4 standar.' : undefined,
             });
-            return `${name} berhasil dikirim`;
+            return `${name} selesai dikirim`;
           }
           if (hasVideo) {
             await ctx.baileysSocket.sendMessage(ctx.replyJid, {
               video: buf,
               viewOnce: name === 'toviewonce',
-              caption: name === 'readviewonce' ? '👁️ Media sekali lihat dibuka!' : undefined,
+              caption: name === 'readviewonce' ? '👁️ Media sekali lihat dibuka menjadi pesan permanen.' : undefined,
             });
           } else if (hasAudio) {
             await ctx.baileysSocket.sendMessage(ctx.replyJid, {
@@ -428,7 +720,7 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
             await ctx.baileysSocket.sendMessage(ctx.replyJid, {
               image: buf,
               viewOnce: name === 'toviewonce',
-              caption: name === 'readviewonce' ? '👁️ Media sekali lihat dibuka!' : undefined,
+              caption: name === 'readviewonce' ? '👁️ Media sekali lihat dibuka menjadi pesan permanen.' : undefined,
             });
           }
           return `${name} selesai`;
@@ -438,17 +730,47 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       }
     }
     if (name === 'readviewonce' && quoted && hasViewOnceWrapper(quoted.message)) {
-      const msg =
-        '⚠️ Media View-Once ini ditahan oleh server WhatsApp (*Phone-Only / mediaKey kosong*) sehingga tidak bisa dibuka dari WhatsApp Web / Baileys.';
+      const msg = spyCard({
+        title: 'MEDIA VIEW-ONCE TERTAHAN',
+        badge: 'PHONE-ONLY',
+        sections: [
+          {
+            lines: [
+              'Media sekali lihat ini ditahan oleh server WhatsApp (*Phone-Only / mediaKey kosong*).',
+              '• Solusi: Hanya dapat dilihat langsung melalui perangkat HP utama.',
+            ],
+          },
+        ],
+        footer: 'Batasan ini diterapkan langsung oleh protokol enkripsi WhatsApp.',
+      });
       await adapter.sendText(chatId, msg);
       return msg;
     }
     if (ctx.mediaBase64) {
       const buf = cleanBase64Image(ctx.mediaBase64);
-      await adapter.sendImageBuffer(chatId, buf, 'image/png', `👁️ Output *!${name}*`);
+      await adapter.sendImageBuffer(
+        chatId,
+        buf,
+        'image/png',
+        spyCard({
+          title: 'KONVERSI MEDIA',
+          badge: `${prefix}${name}`,
+          sections: [{ lines: [`• Media diproses melalui \`${prefix}${name}\`.`] }],
+          footer: `Balas langsung media lain bersama ${prefix}${name} kapan saja.`,
+        }),
+      );
       return `${name} diproses`;
     }
-    const msg = `Balas foto/video/PTV target dengan *${prefix}${name}*.`;
+    const msg = spyUsageError({
+      command: name,
+      prefix,
+      reason: 'Tidak ada media yang dibalas/dilampirkan untuk dikonversi.',
+      usage: `Balas foto, video, atau pesan View-Once dengan ${prefix}${name}`,
+      examples: [
+        `${prefix}${name} (reply pesan media)`,
+        `${prefix}menu tools`,
+      ],
+    });
     await adapter.sendText(chatId, msg);
     return msg;
   }
@@ -459,8 +781,9 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
 export async function handleAdvancedStickerPackCommand(
   ctx: CommandExecutionContext,
 ): Promise<string> {
-  const { command, rawArgs, adapter, senderPhone, senderName, user } = ctx;
+  const { command, rawArgs, adapter, senderPhone, senderName, user, config } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const label = rawArgs.trim() || `${senderName} Pack`;
 
   if (name === 'ziptelestick' || name === 'telestick' || name === 'stickerly' || name === 'createstickerpack') {
@@ -484,7 +807,20 @@ export async function handleAdvancedStickerPackCommand(
         zipBuf,
         'application/zip',
         `${label.toLowerCase().replace(/[^a-z0-9]/g, '-') || 'stickers'}.zip`,
-        `📦 Paket stiker *${label}* (${entries.length} file WebP 512x512 dalam ZIP).`,
+        spyCard({
+          title: 'ARSIP STIKER ZIP',
+          badge: `${entries.length} WEBP`,
+          sections: [
+            {
+              lines: [
+                `• Nama Pack: *${label}*`,
+                `• Jumlah File: *${entries.length} stiker WebP 512x512*`,
+                `• Ukuran ZIP: *${formatNumber(zipBuf.byteLength)} bytes*`,
+              ],
+            },
+          ],
+          footer: `Ekstrak arsip atau kirim langsung ke Telegram/WhatsApp Studio (${prefix}setwm).`,
+        }),
       );
       return 'Sticker pack ZIP dikirim';
     }

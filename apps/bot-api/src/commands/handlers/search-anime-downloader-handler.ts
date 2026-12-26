@@ -1,12 +1,19 @@
+import {
+  formatNumber,
+  formatWibTime,
+  spyCard,
+  spyUsageError,
+} from '../../core/formatter.js';
 import { PERIODIC_ELEMENTS, PRAYER_SCHEDULES, SURAH_DATA } from '../../data/knowledge-base.js';
-import { safeFetchJson } from '../../utils/http.js';
 import { renderMakerImagePng } from '../../services/media-renderer.js';
+import { safeFetchJson } from '../../utils/http.js';
 import type { CommandExecutionContext } from '../context.js';
 import { handleDownloaderSuiteCommand } from '../downloader/downloader-handler.js';
 
 export async function handleSearchCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, rawArgs, args, adapter, senderPhone, config } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const query = rawArgs.trim();
 
   if (name === 'alquran') {
@@ -17,15 +24,39 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     if (res.ok && res.data.data) {
       const d = res.data.data;
       const first = d.ayat?.[0];
-      const msg = [
-        `📖 *QS. ${d.namaLatin} (${d.nama})* — ${d.jumlahAyat} Ayat (${d.arti})`,
-        first ? `\n${first.teksArab}\n"${first.teksIndonesia}"` : '',
-      ].join('\n');
+      const msg = spyCard({
+        title: `QS. ${d.namaLatin ?? `SURAT #${num}`}`,
+        badge: `${d.jumlahAyat ?? '?'} AYAT`,
+        sections: [
+          {
+            lines: [
+              `• Arab: *${d.nama ?? '-'}*`,
+              `• Arti: *${d.arti ?? '-'}*`,
+              first ? `• Ayat 1:\n${first.teksArab}` : null,
+              first ? `"${first.teksIndonesia}"` : null,
+            ],
+          },
+        ],
+        footer: `Baca surat lain dengan ${prefix}alquran <nomor_surat_1_114>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const local = SURAH_DATA.find((s) => s.number === num) ?? SURAH_DATA[0]!;
-    const fallbackMsg = `📖 *QS. ${local.name} (${local.arabic})* — ${local.verses} Ayat (${local.meaning})\n${local.sample}`;
+    const fallbackMsg = spyCard({
+      title: `QS. ${local.name}`,
+      badge: `${local.verses} AYAT`,
+      sections: [
+        {
+          lines: [
+            `• Arab: *${local.arabic}*`,
+            `• Arti: *${local.meaning}*`,
+            local.sample,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}alquran <1-114> untuk membaca ringkasan surat lainnya.`,
+    });
     await adapter.sendText(senderPhone, fallbackMsg);
     return fallbackMsg;
   }
@@ -37,23 +68,42 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     }>(`https://api.aladhan.com/v1/timingsByCity?city=${encodeURIComponent(city)}&country=Indonesia&method=20`);
     if (res.ok && res.data.data?.timings) {
       const t = res.data.data.timings;
-      const msg = [
-        `🕌 *Jadwal Sholat — ${city}*`,
-        `• Subuh: ${t.Fajr}`,
-        `• Dzuhur: ${t.Dhuhr}`,
-        `• Ashar: ${t.Asr}`,
-        `• Maghrib: ${t.Maghrib}`,
-        `• Isya: ${t.Isha}`,
-      ].join('\n');
+      const msg = spyCard({
+        title: 'JADWAL SHOLAT',
+        badge: city.toUpperCase(),
+        sections: [
+          {
+            lines: [
+              `• Subuh: *${t.Fajr}*`,
+              `• Dzuhur: *${t.Dhuhr}*`,
+              `• Ashar: *${t.Asr}*`,
+              `• Maghrib: *${t.Maghrib}*`,
+              `• Isya: *${t.Isha}*`,
+            ],
+          },
+        ],
+        footer: `Cek kota lain dengan ${prefix}jadwalsholat <nama_kota>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const fallback = PRAYER_SCHEDULES[city.toLowerCase()] ?? PRAYER_SCHEDULES.jakarta!;
-    const msg = [
-      `🕌 *Jadwal Sholat — ${city} (Referensi Lokal)*`,
-      `• Subuh: ${fallback.subuh} | Dzuhur: ${fallback.dzuhur}`,
-      `• Ashar: ${fallback.ashar} | Maghrib: ${fallback.maghrib} | Isya: ${fallback.isya}`,
-    ].join('\n');
+    const msg = spyCard({
+      title: 'JADWAL SHOLAT',
+      badge: `${city.toUpperCase()} (LOKAL)`,
+      sections: [
+        {
+          lines: [
+            `• Subuh: *${fallback.subuh}*`,
+            `• Dzuhur: *${fallback.dzuhur}*`,
+            `• Ashar: *${fallback.ashar}*`,
+            `• Maghrib: *${fallback.maghrib}*`,
+            `• Isya: *${fallback.isya}*`,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}jadwalsholat Bandung untuk jadwal kota lain.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -64,17 +114,37 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     }>('https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json');
     if (res.ok && res.data.Infogempa?.gempa) {
       const g = res.data.Infogempa.gempa;
-      const msg = [
-        `🌋 *Info Gempa Terkini BMKG*`,
-        `• Waktu: ${g.Tanggal} ${g.Jam}`,
-        `• Magnitudo: ${g.Magnitude} | Kedalaman: ${g.Kedalaman}`,
-        `• Wilayah: ${g.Wilayah}`,
-        `• Potensi: ${g.Potensi}`,
-      ].join('\n');
+      const msg = spyCard({
+        title: 'INFO GEMPA BMKG',
+        badge: `M ${g.Magnitude}`,
+        sections: [
+          {
+            lines: [
+              `• Waktu: *${g.Tanggal} ${g.Jam}*`,
+              `• Magnitudo: *${g.Magnitude}* | Kedalaman: *${g.Kedalaman}*`,
+              `• Wilayah: ${g.Wilayah}`,
+              `• Potensi: *${g.Potensi}*`,
+            ],
+          },
+        ],
+        footer: `Sumber resmi BMKG • Dicek pukul ${formatWibTime()}.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = '🌋 Data BMKG sedang tidak terjangkau; silakan pantau https://bmkg.go.id.';
+    const msg = spyCard({
+      title: 'INFO GEMPA BMKG',
+      badge: 'OFFLINE',
+      sections: [
+        {
+          lines: [
+            'Layanan data BMKG sedang tidak terjangkau oleh host saat ini.',
+            '• Pantauan Langsung: https://bmkg.go.id',
+          ],
+        },
+      ],
+      footer: `Ulangi ${prefix}infogempa beberapa menit lagi.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -85,11 +155,27 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
       `https://id.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topic)}`,
     );
     if (res.ok && res.data.extract) {
-      const msg = `📚 *Wikipedia: ${res.data.title}*\n${res.data.extract.slice(0, 650)}`;
+      const msg = spyCard({
+        title: 'WIKIPEDIA',
+        badge: (res.data.title ?? topic).slice(0, 18),
+        sections: [{ lines: [res.data.extract.slice(0, 620)] }],
+        footer: `Cari topik lain lewat ${prefix}wiki <topik>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = `📚 Ringkasan Wikipedia untuk "${topic}" tidak ditemukan atau koneksi terbatas.`;
+    const msg = spyCard({
+      title: 'ARTIKEL TIDAK DITEMUKAN',
+      badge: 'WIKIPEDIA',
+      sections: [
+        {
+          lines: [
+            `Ringkasan untuk "${topic}" tidak tersedia atau koneksi sedang terbatas.`,
+          ],
+        },
+      ],
+      footer: `Coba ejaan lain melalui ${prefix}wiki Indonesia.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -101,11 +187,36 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     );
     if (res.ok && res.data.status === 'success') {
       const d = res.data;
-      const msg = `🌐 *IP Checker: ${d.query}*\n• Lokasi: ${d.city}, ${d.country}\n• ISP: ${d.isp}\n• Org: ${d.org}`;
+      const msg = spyCard({
+        title: 'IP LOOKUP',
+        badge: d.query ?? ip,
+        sections: [
+          {
+            lines: [
+              `• Lokasi: *${d.city ?? '-'}, ${d.country ?? '-'}*`,
+              `• ISP: ${d.isp ?? '-'}`,
+              `• Organisasi: ${d.org ?? '-'}`,
+            ],
+          },
+        ],
+        footer: `Periksa IP lain dengan ${prefix}ipchecker 1.1.1.1.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const msg = `🌐 Alamat IP: *${ip}* (Endpoint geolokasi tidak dapat dijangkau saat ini).`;
+    const msg = spyCard({
+      title: 'IP LOOKUP',
+      badge: ip,
+      sections: [
+        {
+          lines: [
+            `• Alamat Target: \`${ip}\``,
+            '• Status: Endpoint geolokasi eksternal sedang tidak merespon.',
+          ],
+        },
+      ],
+      footer: `Coba ulangi ${prefix}ipchecker <alamat_ip> beberapa saat lagi.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -116,8 +227,27 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
       PERIODIC_ELEMENTS[key] ??
       Object.values(PERIODIC_ELEMENTS).find((e) => e.name.toLowerCase() === key.toLowerCase());
     const msg = el
-      ? `⚛️ *Unsur ${el.name} (${el.symbol})*\n• Nomor Atom: ${el.atomicNumber}\n• Massa Atom: ${el.mass}\n• Golongan: ${el.group}`
-      : `⚛️ Unsur "${args[0]}" belum ada di indeks cepat (coba H, He, C, N, O, Na, Fe, Au).`;
+      ? spyCard({
+          title: `UNSUR ${el.name.toUpperCase()}`,
+          badge: el.symbol,
+          sections: [
+            {
+              lines: [
+                `• Nomor Atom: *${el.atomicNumber}*`,
+                `• Massa Atom: *${el.mass}*`,
+                `• Golongan: *${el.group}*`,
+              ],
+            },
+          ],
+          footer: `Coba simbol lain seperti ${prefix}infounsur Fe atau ${prefix}infounsur C.`,
+        })
+      : spyUsageError({
+          command: 'infounsur',
+          prefix,
+          reason: `Unsur "${args[0] || key}" belum ada pada indeks cepat.`,
+          usage: `${prefix}infounsur <simbol_atau_nama>`,
+          examples: [`${prefix}infounsur Au`, `${prefix}infounsur Fe`],
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -129,8 +259,28 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     );
     const msg =
       res.ok && res.data.full_name
-        ? `🐙 *GitHub: ${res.data.full_name}*\n• Stars: ⭐ ${res.data.stargazers_count?.toLocaleString('en-US')}\n• Bahasa: ${res.data.language}\n• Deskripsi: ${res.data.description}`
-        : `🐙 Gagal mengambil info repositori "${repo}". Gunakan format *${config.prefix}github owner/repo*.`;
+        ? spyCard({
+            title: 'GITHUB REPO',
+            badge: res.data.language ?? 'REPO',
+            sections: [
+              {
+                lines: [
+                  `• Repositori: *${res.data.full_name}*`,
+                  `• Bintang: *${formatNumber(res.data.stargazers_count ?? 0)} stars*`,
+                  `• Bahasa Utama: ${res.data.language ?? '-'}`,
+                  `• Deskripsi: ${res.data.description ?? '-'}`,
+                ],
+              },
+            ],
+            footer: `Cek repo lain lewat ${prefix}github owner/repo.`,
+          })
+        : spyUsageError({
+            command: 'github',
+            prefix,
+            reason: `Informasi repositori "${repo}" tidak ditemukan atau rate-limit GitHub tercapai.`,
+            usage: `${prefix}github <owner>/<repo>`,
+            examples: [`${prefix}github fastify/fastify`, `${prefix}github vercel/next.js`],
+          });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -142,15 +292,42 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     );
     const msg =
       res.ok && res.data.name
-        ? `📦 *npm: ${res.data.name}*\n• Versi Terbaru: ${res.data['dist-tags']?.latest ?? '-'}\n• Deskripsi: ${res.data.description ?? '-'}`
-        : `📦 Paket npm "${pkg}" tidak ditemukan.`;
+        ? spyCard({
+            title: 'NPM REGISTRY',
+            badge: res.data['dist-tags']?.latest ?? 'LATEST',
+            sections: [
+              {
+                lines: [
+                  `• Paket: *${res.data.name}*`,
+                  `• Versi Terbaru: \`${res.data['dist-tags']?.latest ?? '-'}\``,
+                  `• Deskripsi: ${res.data.description ?? '-'}`,
+                ],
+              },
+            ],
+            footer: `Cek paket lain dengan ${prefix}npm <nama_paket>.`,
+          })
+        : spyCard({
+            title: 'PAKET NPM TIDAK DITEMUKAN',
+            badge: pkg,
+            sections: [{ lines: [`Paket "${pkg}" tidak terdaftar pada npm registry.`] }],
+            footer: `Periksa ejaan paket lalu jalankan ${prefix}npm <nama_paket>.`,
+          });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'cekchannel') {
     if (!query || !query.includes('whatsapp.com/channel/')) {
-      const msg = `Gunakan: *${config.prefix}cekchannel https://whatsapp.com/channel/<id>*`;
+      const msg = spyUsageError({
+        command: 'cekchannel',
+        prefix,
+        reason: 'Tautan WhatsApp Channel tidak valid atau belum dimasukkan.',
+        usage: `${prefix}cekchannel https://whatsapp.com/channel/<kode>`,
+        examples: [
+          `${prefix}cekchannel https://whatsapp.com/channel/0029VaEXAMPLE`,
+          `${prefix}cekchannel https://whatsapp.com/channel/0029VbTEST123`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -160,14 +337,20 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
         const html = await res.text();
         const titleMatch = html.match(/property="og:title"\s+content="([^"]+)"/i);
         const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i);
-        const msg = [
-          `📢 *Info WhatsApp Channel*`,
-          `• Nama: ${titleMatch?.[1] ?? 'Saluran WhatsApp'}`,
-          descMatch?.[1] ? `• Deskripsi: ${descMatch[1].slice(0, 220)}` : '',
-          `• URL: ${query}`,
-        ]
-          .filter(Boolean)
-          .join('\n');
+        const msg = spyCard({
+          title: 'WHATSAPP CHANNEL',
+          badge: 'INFO',
+          sections: [
+            {
+              lines: [
+                `• Nama: *${titleMatch?.[1] ?? 'Saluran WhatsApp'}*`,
+                descMatch?.[1] ? `• Deskripsi: ${descMatch[1].slice(0, 220)}` : null,
+                `• Tautan: ${query}`,
+              ],
+            },
+          ],
+          footer: `Diperiksa pukul ${formatWibTime()}.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
@@ -175,7 +358,19 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
       // fallback below
     }
     const chId = query.split('whatsapp.com/channel/')[1]?.split(/[?/]/)[0] ?? 'unknown';
-    const msg = `📢 *WhatsApp Channel*\n• Invite Code: \`${chId}\`\n• URL: ${query}`;
+    const msg = spyCard({
+      title: 'WHATSAPP CHANNEL',
+      badge: chId.slice(0, 14),
+      sections: [
+        {
+          lines: [
+            `• Kode Undangan: \`${chId}\``,
+            `• URL: ${query}`,
+          ],
+        },
+      ],
+      footer: `Salin tautan di atas untuk membuka saluran langsung di WhatsApp.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -187,45 +382,125 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     );
     const msg =
       res.ok && res.data.lyrics
-        ? `🎵 *Lirik ${part1.trim()} — ${part2.trim()}:*\n${res.data.lyrics.slice(0, 1100)}`
-        : `🎵 Pencarian lirik untuk *${query || 'Monokrom - Tulus'}*: Format *${config.prefix}lirik Artis - Judul* atau gunakan *${config.prefix}ytsearch ${query || 'Monokrom'}*.`;
+        ? spyCard({
+            title: 'LIRIK LAGU',
+            badge: `${part1.trim()} • ${part2.trim()}`.slice(0, 20),
+            sections: [{ lines: [res.data.lyrics.slice(0, 1000)] }],
+            footer: `Cari audio lagunya lewat ${prefix}ytsearch ${part2.trim()}.`,
+          })
+        : spyUsageError({
+            command: 'lirik',
+            prefix,
+            reason: `Lirik "${query || 'Monokrom'}" belum tersedia di database eksternal.`,
+            usage: `${prefix}lirik <Artis> - <Judul Lagu>`,
+            examples: [
+              `${prefix}lirik Tulus - Monokrom`,
+              `${prefix}ytsearch Monokrom Tulus`,
+            ],
+          });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'gimage') {
     const buf = await renderMakerImagePng('banner', `Visual Search: ${query || 'SPY Bot'}`, ctx.senderName);
-    await adapter.sendImageBuffer(senderPhone, buf, 'image/png', `🖼️ Pratinjau pencarian: ${query || 'SPY'}`);
+    await adapter.sendImageBuffer(
+      senderPhone,
+      buf,
+      'image/png',
+      spyCard({
+        title: 'PRATINJAU VISUAL',
+        badge: `${prefix}gimage`,
+        sections: [{ lines: [`• Kueri: *${query || 'SPY Bot'}*`] }],
+        footer: `Ketik ${prefix}gimage <kata_kunci> untuk kata kunci baru.`,
+      }),
+    );
     return 'Visual preview dikirim';
   }
 
-  const staticResponses: Record<string, string> = {
-    alkitab: '✝️ *1 Korintus 13:4-5* — "Kasih itu sabar; kasih itu murah hati; ia tidak cemburu."',
-    lirik: `🎵 Pencarian lirik untuk *${query || 'Monokrom - Tulus'}*: Gunakan *${config.prefix}ytsearch ${query || 'Monokrom'}* untuk tautan audio resmi.`,
-    kbbi: `📕 *KBBI (${query || 'algoritma'})*: Urutan langkah logis pengambilan keputusan untuk memecahkan masalah.`,
-    kamus: `📘 *Kamus (${query || 'resilient'})*: Tangguh, lenting, dan mampu pulih cepat dari gangguan.`,
-    sinonim: `📝 Sinonim *${query || 'cepat'}*: kilat, gesit, cekatan, tangkas, laju.`,
-    antonim: `📝 Antonim *${query || 'besar'}*: kecil, mungil, mini, sempit.`,
-    hadits: '📜 *HR. Bukhari & Muslim*: "Barangsiapa beriman kepada Allah dan hari akhir, hendaklah ia berkata baik atau diam."',
-    doa: '🤲 *Doa Menuntut Ilmu*: "Robbi zidnii ‘ilman warzuqnii fahman" — Ya Tuhanku, tambahkanlah aku ilmu dan karuniakanlah kepahaman.',
-    asmaulhusna: '✨ *Ar-Rahman (الرَّحْمَنُ)* — Yang Maha Pengasih kepada seluruh makhluk-Nya.',
-    negara: `🌍 *Profil Negara (${query || 'Indonesia'})*: Ibu Kota Nusantara/Jakarta • Mata Uang IDR • Zona Waktu WIB/WITA/WIT.`,
+  const staticCards: Record<string, { title: string; body: string }> = {
+    alkitab: {
+      title: 'KUTIPAN ALKITAB',
+      body: '*1 Korintus 13:4-5* — "Kasih itu sabar; kasih itu murah hati; ia tidak cemburu."',
+    },
+    kbbi: {
+      title: 'KAMUS BESAR BAHASA INDONESIA',
+      body: `*${query || 'algoritma'}*: Urutan langkah logis pengambilan keputusan untuk memecahkan masalah.`,
+    },
+    kamus: {
+      title: 'KAMUS ISTILAH',
+      body: `*${query || 'resilient'}*: Tangguh, lenting, dan mampu pulih cepat dari gangguan.`,
+    },
+    sinonim: {
+      title: 'SINONIM KATA',
+      body: `• Kata: *${query || 'cepat'}*\n• Padanan: kilat, gesit, cekatan, tangkas, laju.`,
+    },
+    antonim: {
+      title: 'ANTONIM KATA',
+      body: `• Kata: *${query || 'besar'}*\n• Lawan Kata: kecil, mungil, mini, sempit.`,
+    },
+    hadits: {
+      title: 'MUTIARA HADITS',
+      body: '*HR. Bukhari & Muslim*: "Barangsiapa beriman kepada Allah dan hari akhir, hendaklah ia berkata baik atau diam."',
+    },
+    doa: {
+      title: 'DOA MENUNTUT ILMU',
+      body: '"Robbi zidnii ‘ilman warzuqnii fahman" — Ya Tuhanku, tambahkanlah aku ilmu dan karuniakanlah kepahaman.',
+    },
+    asmaulhusna: {
+      title: 'ASMAUL HUSNA',
+      body: '*Ar-Rahman (الرَّحْمَنُ)* — Yang Maha Pengasih kepada seluruh makhluk-Nya.',
+    },
+    negara: {
+      title: 'PROFIL NEGARA',
+      body: `• Negara: *${query || 'Indonesia'}*\n• Ibu Kota: Nusantara / Jakarta • Mata Uang: IDR • Zona: WIB/WITA/WIT`,
+    },
   };
-  const reply = staticResponses[name] ?? `🔍 Hasil pencarian *!${name}*: ${query || 'OK'}`;
+  const chosenStatic = staticCards[name];
+  const reply = chosenStatic
+    ? spyCard({
+        title: chosenStatic.title,
+        badge: `${prefix}${name}`,
+        sections: [{ lines: [chosenStatic.body] }],
+        footer: `Ketik ${prefix}menu search untuk perintah pengetahuan lainnya.`,
+      })
+    : spyCard({
+        title: 'HASIL PENCARIAN',
+        badge: `${prefix}${name}`,
+        sections: [
+          {
+            lines: [
+              `• Kueri: *${query || 'Ringkasan Umum'}*`,
+              '• Status: Data referensi berhasil disiapkan.',
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}menu search untuk menjelajahi fitur informasi lain.`,
+      });
   await adapter.sendText(senderPhone, reply);
   return reply;
 }
 
 export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<string> {
-  const { command, rawArgs, adapter, senderPhone } = ctx;
+  const { command, rawArgs, adapter, senderPhone, config } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const query = rawArgs.trim() || 'Frieren';
 
   if (name === 'waifu' || name === 'neko' || name === 'megumin' || name === 'shinobu' || name === 'randomanime') {
     const endpoint = name === 'neko' ? 'neko' : name === 'megumin' ? 'megumin' : 'waifu';
     const res = await safeFetchJson<{ url?: string }>(`https://api.waifu.pics/sfw/${endpoint}`);
     if (res.ok && res.data.url) {
-      await adapter.sendImageByUrl(senderPhone, res.data.url, `✨ *!${name}* (SFW)`);
+      await adapter.sendImageByUrl(
+        senderPhone,
+        res.data.url,
+        spyCard({
+          title: `ANIME ILLUSTRATION`,
+          badge: `${prefix}${name} • SFW`,
+          sections: [{ lines: [`• Kategori: *${endpoint.toUpperCase()}*`] }],
+          footer: `Ketik ${prefix}${name} kembali untuk ilustrasi acak berikutnya.`,
+        }),
+      );
       return `Gambar ${name} dikirim via URL`;
     }
   }
@@ -237,13 +512,19 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
     }>(`https://api.jikan.moe/v4/${type}?q=${encodeURIComponent(query)}&limit=1`);
     const item = res.ok ? res.data.data?.[0] : undefined;
     if (item) {
-      const msg = [
-        `🎌 *${item.title ?? item.name}*`,
-        item.score ? `• Skor MAL: ${item.score} | Episode: ${item.episodes ?? '-'}` : '',
-        `• Ringkasan: ${(item.synopsis ?? item.about ?? '-').slice(0, 380)}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const msg = spyCard({
+        title: (item.title ?? item.name ?? query).slice(0, 26),
+        badge: name.toUpperCase(),
+        sections: [
+          {
+            lines: [
+              item.score ? `• Skor MAL: *${item.score}* | Episode: *${item.episodes ?? '-'}*` : null,
+              `• Ringkasan: ${(item.synopsis ?? item.about ?? '-').slice(0, 380)}`,
+            ],
+          },
+        ],
+        footer: `Cari judul lain dengan ${prefix}${name} <judul>.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -251,7 +532,17 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
 
   if (name === 'fanart') {
     const png = await renderMakerImagePng('banner', `Anime Poster: ${query}`, ctx.senderName);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🎨 *Fanart Card: ${query}*`);
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'ANIME FANART CARD',
+        badge: query.slice(0, 18),
+        sections: [{ lines: [`• Karakter/Tema: *${query}*`] }],
+        footer: `Buat kartu lain lewat ${prefix}fanart <nama_karakter>.`,
+      }),
+    );
     return 'Fanart card dikirim';
   }
 
@@ -262,14 +553,29 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
     const list = res.ok ? res.data.data ?? [] : [];
     const msg =
       list.length > 0
-        ? [
-            `⛩️ *Rekomendasi & Rilis Anime (${name}): "${query}"*`,
-            ...list.map(
-              (a, i) =>
-                `${i + 1}. *${a.title}* (${a.status ?? 'Ongoing'}, Ep ${a.episodes ?? '?'}, Skor ${a.score ?? '-'})\n   ${a.url ?? ''}`,
-            ),
-          ].join('\n')
-        : `⛩️ *${name.toUpperCase()} (${query}):* Gunakan kueri judul anime berbahasa Jepang/Inggris.`;
+        ? spyCard({
+            title: `KATALOG ANIME`,
+            badge: name.toUpperCase(),
+            sections: [
+              {
+                lines: [
+                  `• Pencarian: *"${query}"*`,
+                  ...list.map(
+                    (a, i) =>
+                      `${i + 1}. *${a.title}* (${a.status ?? 'Ongoing'}, Ep ${a.episodes ?? '?'}, Skor ${a.score ?? '-'})\n   ${a.url ?? ''}`,
+                  ),
+                ],
+              },
+            ],
+            footer: `Ketik ${prefix}jadwalanime monday untuk cek jadwal rilis mingguan.`,
+          })
+        : spyUsageError({
+            command: name,
+            prefix,
+            reason: `Judul anime "${query}" tidak menghasilkan kecocokan.`,
+            usage: `${prefix}${name} <judul_anime>`,
+            examples: [`${prefix}${name} Frieren`, `${prefix}${name} Jujutsu Kaisen`],
+          });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -282,21 +588,67 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
     const items = res.ok ? res.data.data ?? [] : [];
     const msg =
       items.length > 0
-        ? [
-            `📅 *Jadwal Rilis Anime (${day.toUpperCase()}):*`,
-            ...items.map((a, i) => `${i + 1}. *${a.title}* (★ ${a.score ?? '-'}) — ${a.broadcast?.string ?? '-'}`),
-          ].join('\n')
-        : `📅 *Jadwal Anime:* Ketik hari bahasa Inggris (*!jadwalanime monday*, *sunday*, dll).`;
+        ? spyCard({
+            title: 'JADWAL RILIS ANIME',
+            badge: day.toUpperCase(),
+            sections: [
+              {
+                lines: items.map(
+                  (a, i) =>
+                    `${i + 1}. *${a.title}* (★ ${a.score ?? '-'}) — ${a.broadcast?.string ?? '-'}`,
+                ),
+              },
+            ],
+            footer: `Gunakan nama hari Inggris, mis. ${prefix}jadwalanime sunday.`,
+          })
+        : spyUsageError({
+            command: 'jadwalanime',
+            prefix,
+            reason: `Jadwal untuk hari "${day}" tidak ditemukan atau API sedang offline.`,
+            usage: `${prefix}jadwalanime <hari_inggris>`,
+            examples: [`${prefix}jadwalanime monday`, `${prefix}jadwalanime sunday`],
+          });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   const msg =
     name === 'quotesanime'
-      ? '💬 "Jangan menyerah hanya karena satu kegagalan kecil; setiap episode sulit membangun kekuatanmu." — SPY Anime Quotes'
+      ? spyCard({
+          title: 'KUTIPAN ANIME',
+          badge: 'QUOTES',
+          sections: [
+            {
+              lines: [
+                '"Jangan menyerah hanya karena satu kegagalan kecil; setiap episode sulit membangun kekuatanmu."',
+              ],
+            },
+          ],
+          footer: `Ketik ${prefix}quotesanime untuk kutipan inspiratif lainnya.`,
+        })
       : name === 'husbu'
-        ? '🤴 *Husbu Recommendation:* Levi Ackerman, Satoru Gojo, Himmel, Loid Forger, Nanami Kento.'
-        : `🎌 *${name.toUpperCase()}*: Katalog "${query}" siap ditampilkan.`;
+        ? spyCard({
+            title: 'REKOMENDASI HUSBU',
+            badge: 'POPULER',
+            sections: [
+              {
+                lines: [
+                  '• Levi Ackerman (Attack on Titan)',
+                  '• Satoru Gojo (Jujutsu Kaisen)',
+                  '• Himmel (Frieren)',
+                  '• Loid Forger (Spy x Family)',
+                  '• Nanami Kento (Jujutsu Kaisen)',
+                ],
+              },
+            ],
+            footer: `Lihat karakter lain lewat ${prefix}character <nama>.`,
+          })
+        : spyCard({
+            title: `KATALOG ${name.toUpperCase()}`,
+            badge: 'ANIME',
+            sections: [{ lines: [`• Kueri Aktif: *"${query}"* siap ditampilkan.`] }],
+            footer: `Ketik ${prefix}menu anime untuk daftar lengkap fitur anime.`,
+          });
   await adapter.sendText(senderPhone, msg);
   return msg;
 }

@@ -32,7 +32,7 @@ export const CATEGORY_METADATA: Record<CommandCategory, CategoryMeta> = {
   MAIN: {
     id: 'MAIN',
     label: 'Main & Info',
-    description: 'Core !menu box directory, system runtime, rules, owner info, and registration.',
+    description: 'Core menu box directory, system runtime, rules, owner info, and registration.',
     defaultCloudApiSupported: true,
   },
   USER: {

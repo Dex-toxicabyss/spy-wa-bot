@@ -1,5 +1,14 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import {
+  checkTwoStepConfirmation,
+  formatNumber,
+  formatWibTime,
+  maskPhone,
+  spyCard,
+  spyEmptyList,
+  spyUsageError,
+} from '../../core/formatter.js';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import {
   renderBarcodePng,
@@ -9,8 +18,8 @@ import {
   renderTextStickerWebp,
   type StickerVariant,
 } from '../../services/media-renderer.js';
-import { safeFetchJson } from '../../utils/http.js';
 import { evaluateMathExpression } from '../../services/safe-math.js';
+import { safeFetchJson } from '../../utils/http.js';
 import { caesarCipher, makeReadMore } from '../../utils/text-transforms.js';
 import type { CommandExecutionContext } from '../context.js';
 import { handleMakerSuiteCommand } from '../maker/maker-handler.js';
@@ -38,40 +47,104 @@ const STICKER_TO_VARIANT: Record<string, StickerVariant> = {
 };
 
 export async function handleStickerCommand(ctx: CommandExecutionContext): Promise<string> {
-  const { command, rawArgs, adapter, senderPhone, senderName, user, store, config } = ctx;
+  const { command, rawArgs, args, adapter, senderPhone, senderName, user, store, config } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const text = rawArgs.trim();
+  const ns = ctx.botId ?? 'main';
 
   if (name === 'setwm') {
-    const [pack = 'SPY WA Bot', author = senderName] = text.split('|');
+    const [packRaw = 'SPY WA Bot', authorRaw = senderName] = text.split('|');
+    const pack = packRaw.trim() || 'SPY WA Bot';
+    const author = authorRaw.trim() || senderName;
     await store.updateUser(user.phone, {
-      stickerPack: pack.trim() || 'SPY WA Bot',
-      stickerAuthor: author.trim() || senderName,
+      stickerPack: pack,
+      stickerAuthor: author,
     });
-    const msg = `🏷️ Watermark stiker disimpan: Pack *${pack.trim()}* | Author *${author.trim()}*`;
+    const msg = spyCard({
+      title: 'WATERMARK STIKER DISIMPAN',
+      badge: `${prefix}setwm`,
+      sections: [
+        {
+          lines: [
+            `• Pack Name: *${pack}*`,
+            `• Author: *${author}*`,
+          ],
+        },
+      ],
+      footer: `Watermark akan langsung dipakai pada ${prefix}sticker & ${prefix}brat berikutnya.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'resetwm') {
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${senderPhone}`,
+      command: 'resetwm',
+      prefix,
+      args,
+      title: 'KONFIRMASI RESET WATERMARK',
+      impactSummary: 'Pack & Author stiker pribadimu akan dikembalikan ke standar SPY WA Bot.',
+      riskLevel: 'LOW',
+    });
+    if (!gate.confirmed) {
+      await adapter.sendText(senderPhone, gate.promptCard!);
+      return gate.promptCard!;
+    }
     await store.updateUser(user.phone, {
       stickerPack: 'SPY WA Bot',
       stickerAuthor: 'SPY Official',
     });
-    const msg = '🏷️ Watermark stiker dikembalikan ke default *SPY WA Bot*.';
+    const msg = spyCard({
+      title: 'WATERMARK DIRESET',
+      badge: 'DEFAULT',
+      sections: [
+        {
+          lines: [
+            '• Pack Name: *SPY WA Bot*',
+            '• Author: *SPY Official*',
+          ],
+        },
+      ],
+      footer: `Atur ulang kapan saja lewat ${prefix}setwm Pack|Author.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'stickerinfo') {
-    const msg = `🧩 *Metadata Stiker Kamu*\n• Pack: ${user.stickerPack}\n• Author: ${user.stickerAuthor}\n• Format: WebP 512x512 (Meta Cloud API v21.0)`;
+    const msg = spyCard({
+      title: 'METADATA STIKER KAMU',
+      badge: 'WEBP 512x512',
+      sections: [
+        {
+          lines: [
+            `• Pack Name: *${user.stickerPack}*`,
+            `• Author: *${user.stickerAuthor}*`,
+            '• Format Keluaran: WebP 512x512 (Meta Cloud API v21.0)',
+          ],
+        },
+      ],
+      footer: `Ubah pack & author menggunakan ${prefix}setwm NamaPack|Author.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'toimg') {
     const png = await renderMakerImagePng('avatar', text || 'Sticker -> PNG', senderName, ctx.mediaBase64);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', '🖼️ Stiker berhasil dikonversi ke PNG.');
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'STIKER KE GAMBAR',
+        badge: 'PNG HD',
+        sections: [{ lines: ['Stiker telah dikonversi ke berkas gambar PNG resolusi penuh.'] }],
+        footer: `Gunakan ${prefix}sticker pada gambar lain untuk membuat stiker baru.`,
+      }),
+    );
     return 'PNG konversi dikirim';
   }
 
@@ -91,8 +164,9 @@ export async function handleStickerCommand(ctx: CommandExecutionContext): Promis
 }
 
 export async function handleMediaCommand(ctx: CommandExecutionContext): Promise<string> {
-  const { command, rawArgs, adapter, senderPhone, senderName, queue } = ctx;
+  const { command, rawArgs, adapter, senderPhone, senderName, queue, config } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const text = rawArgs.trim();
 
   if (name === 'topdf') {
@@ -104,19 +178,60 @@ export async function handleMediaCommand(ctx: CommandExecutionContext): Promise<
       pdf,
       'application/pdf',
       'spy-document.pdf',
-      `📄 PDF berhasil dibuat (${pdf.byteLength} bytes).`,
+      spyCard({
+        title: 'DOKUMEN PDF SIAP',
+        badge: `${formatNumber(pdf.byteLength)} B`,
+        sections: [
+          {
+            lines: [
+              `• Judul: *${title.trim()}*`,
+              `• Ukuran Berkas: *${formatNumber(pdf.byteLength)} bytes*`,
+            ],
+          },
+        ],
+        footer: `Dibuat oleh ${senderName} via ${prefix}topdf.`,
+      }),
     );
     return `PDF (${pdf.byteLength} bytes) dikirim`;
   }
 
   if (name === 'blur' || name === 'swhd' || name === 'hd') {
     const png = await renderMakerImagePng(name, text || 'SPY Media Studio', senderName, ctx.mediaBase64);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🎨 Render *!${name}* selesai.`);
-    return `Render ${name} dikirim`;
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'MEDIA ENHANCER',
+        badge: `${prefix}${name}`,
+        sections: [
+          {
+            lines: [
+              `• Filter: *${name.toUpperCase()}*`,
+              `• Waktu Selesai: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}menu media untuk opsi olah gambar/audio lainnya.`,
+      }),
+    );
+    return `Render ${prefix}${name} dikirim`;
   }
 
   if (name === 'tolive' || name === 'tovn') {
-    const msg = `🎧 *!${name}* siap di pipeline Cloud API (${name === 'tovn' ? 'OGG/Opus Voice Note' : 'MP4 Live Clip'}).`;
+    const msg = spyCard({
+      title: 'PIPELINE MEDIA SIAP',
+      badge: `${prefix}${name}`,
+      sections: [
+        {
+          lines: [
+            `• Format Keluaran: *${name === 'tovn' ? 'OGG / Opus Voice Note' : 'MP4 Live Clip'}*`,
+            `• Cara Pakai: Kirim/balas media bersama caption \`${prefix}${name}\``,
+          ],
+        },
+      ],
+      footer: `Jalankan bersama lampiran audio/video agar langsung dikonversi.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -126,68 +241,165 @@ export async function handleMediaCommand(ctx: CommandExecutionContext): Promise<
     senderName,
     jobKind: 'audio',
     commandName: name,
+    prefix,
     text: text || 'Sample Audio',
     mediaId: ctx.mediaId,
     mediaBase64: ctx.mediaBase64,
   });
-  return `Media job ${jobId} (${name}) diantrekan`;
+  return `Media job ${jobId} (${prefix}${name}) diantrekan`;
 }
 
 export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, rawArgs, args, adapter, senderPhone, senderName, config } = ctx;
   const name = command.name;
+  const prefix = ctx.prefix || config.prefix;
   const text = rawArgs.trim();
 
   if (name === 'qr') {
     const target = text || 'https://developers.facebook.com';
     const png = await renderQrCodePng(target);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `📱 QR Code: ${target}`, 'qr.png');
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'QR CODE GENERATOR',
+        badge: `${prefix}qr`,
+        sections: [{ lines: [`• Isi QR: \`${target}\``] }],
+        footer: `Pindai gambar untuk membuka tautan/teks di atas.`,
+      }),
+      'qr.png',
+    );
     return `QR Code (${target}) dikirim`;
   }
 
   if (name === 'barcode') {
     const target = text || 'SPY-2026-V21';
     const png = await renderBarcodePng(target);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `🏷️ Barcode Code128: ${target}`, 'barcode.png');
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'BARCODE CODE128',
+        badge: `${prefix}barcode`,
+        sections: [{ lines: [`• Kode: \`${target}\``] }],
+        footer: `Siap dipindai untuk label atau pelacakan stok.`,
+      }),
+      'barcode.png',
+    );
     return `Barcode (${target}) dikirim`;
   }
 
   if (name === 'nulis' || name === 'folio') {
     const png = await renderMakerImagePng(name, text || 'Catatan SPY WA Bot', senderName);
-    await adapter.sendImageBuffer(senderPhone, png, 'image/png', `📝 Hasil *!${name}*`);
-    return `Render ${name} dikirim`;
+    await adapter.sendImageBuffer(
+      senderPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'CATATAN KERTAS',
+        badge: `${prefix}${name}`,
+        sections: [{ lines: [`• Penulis: *${senderName}*`] }],
+        footer: `Ketik ${prefix}${name} <teks_panjang> untuk lembar baru.`,
+      }),
+    );
+    return `Render ${prefix}${name} dikirim`;
   }
 
   if (name === 'ebase64') {
     const out = Buffer.from(text || 'SPY', 'utf8').toString('base64');
-    await adapter.sendText(senderPhone, `🔐 *Base64 Encoded:*\n\`${out}\``);
+    await adapter.sendText(
+      senderPhone,
+      spyCard({
+        title: 'ENCODE BASE64',
+        badge: 'UTF-8 -> B64',
+        sections: [{ lines: [`\`${out}\``] }],
+        footer: `Dekode balik dengan ${prefix}dbase64 <string>.`,
+      }),
+    );
     return out;
   }
 
   if (name === 'dbase64') {
+    if (!text) {
+      const msg = spyUsageError({
+        command: 'dbase64',
+        prefix,
+        reason: 'String Base64 yang ingin didekode belum dimasukkan.',
+        usage: `${prefix}dbase64 <base64_string>`,
+        examples: [
+          `${prefix}dbase64 U1BZIFdBIEJvdA==`,
+          `${prefix}ebase64 SPY WA Bot`,
+        ],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
     const out = Buffer.from(text, 'base64').toString('utf8');
-    await adapter.sendText(senderPhone, `🔓 *Base64 Decoded:*\n${out}`);
+    await adapter.sendText(
+      senderPhone,
+      spyCard({
+        title: 'DECODE BASE64',
+        badge: 'B64 -> UTF-8',
+        sections: [{ lines: [out] }],
+        footer: `Enkode ulang dengan ${prefix}ebase64 <teks>.`,
+      }),
+    );
     return out;
   }
 
   if (name === 'ehex') {
     const out = Buffer.from(text || 'SPY', 'utf8').toString('hex');
-    await adapter.sendText(senderPhone, `🔐 *Hex Encoded:*\n\`${out}\``);
+    await adapter.sendText(
+      senderPhone,
+      spyCard({
+        title: 'ENCODE HEX',
+        badge: 'HEXADECIMAL',
+        sections: [{ lines: [`\`${out}\``] }],
+        footer: `Dekode kembali lewat ${prefix}dhex <hex>.`,
+      }),
+    );
     return out;
   }
 
   if (name === 'dhex') {
     const clean = text.replace(/\s+/g, '');
-    const out = /^[0-9a-fA-F]+$/.test(clean)
-      ? Buffer.from(clean, 'hex').toString('utf8')
-      : 'Input hex tidak valid.';
-    await adapter.sendText(senderPhone, `🔓 *Hex Decoded:*\n${out}`);
+    if (!clean || !/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) {
+      const msg = spyUsageError({
+        command: 'dhex',
+        prefix,
+        reason: 'Input heksadesimal kosong atau bukan pasangan karakter hex (0–9, A–F).',
+        usage: `${prefix}dhex <hex_string>`,
+        examples: [`${prefix}dhex 535059`, `${prefix}ehex SPY`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const out = Buffer.from(clean, 'hex').toString('utf8');
+    await adapter.sendText(
+      senderPhone,
+      spyCard({
+        title: 'DECODE HEX',
+        badge: 'UTF-8',
+        sections: [{ lines: [out] }],
+        footer: `Enkode balik lewat ${prefix}ehex <teks>.`,
+      }),
+    );
     return out;
   }
 
   if (name === 'enc' || name === 'dec') {
     const out = caesarCipher(text || 'SPY', name === 'enc' ? 13 : -13);
-    await adapter.sendText(senderPhone, `${name === 'enc' ? '🔐' : '🔓'} *ROT13:* ${out}`);
+    await adapter.sendText(
+      senderPhone,
+      spyCard({
+        title: name === 'enc' ? 'ENKRIPSI ROT13' : 'DEKRIPSI ROT13',
+        badge: 'CAESAR-13',
+        sections: [{ lines: [out] }],
+        footer: `Balikkan teks lewat ${prefix}${name === 'enc' ? 'dec' : 'enc'} <teks>.`,
+      }),
+    );
     return out;
   }
 
@@ -200,13 +412,42 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
   }
 
   if (name === 'calc') {
+    if (!text) {
+      const msg = spyUsageError({
+        command: 'calc',
+        prefix,
+        reason: 'Ekspresi matematika yang akan dihitung belum dimasukkan.',
+        usage: `${prefix}calc <ekspresi>`,
+        examples: [`${prefix}calc (24 * 5) + sqrt(144)`, `${prefix}calc 2^10 - 24`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
     try {
       const value = evaluateMathExpression(text);
-      const msg = `🧮 *${text}* = *${value}*`;
+      const msg = spyCard({
+        title: 'KALKULATOR AMAN',
+        badge: `${prefix}calc`,
+        sections: [
+          {
+            lines: [
+              `• Ekspresi: \`${text}\``,
+              `• Hasil: *${typeof value === 'number' ? formatNumber(value) : String(value)}*`,
+            ],
+          },
+        ],
+        footer: `Mendukung operasi +, -, *, /, ^, sqrt(), sin(), cos().`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     } catch (err) {
-      const msg = `⚠️ ${err instanceof Error ? err.message : 'Ekspresi tidak valid.'}`;
+      const msg = spyUsageError({
+        command: 'calc',
+        prefix,
+        reason: err instanceof Error ? err.message : 'Ekspresi matematika tidak dikenali.',
+        usage: `${prefix}calc <ekspresi>`,
+        examples: [`${prefix}calc (15 + 5) * 4`, `${prefix}calc sqrt(256)`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -215,25 +456,69 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
   if (name === 'hash') {
     const sha256 = crypto.createHash('sha256').update(text || 'spy').digest('hex');
     const md5 = crypto.createHash('md5').update(text || 'spy').digest('hex');
-    const msg = `🔒 *Hash Digest*\n• SHA-256: \`${sha256}\`\n• MD5: \`${md5}\``;
+    const msg = spyCard({
+      title: 'HASH DIGEST',
+      badge: 'SHA256 & MD5',
+      sections: [
+        {
+          lines: [
+            `• Input: "${text || 'spy'}"`,
+            `• SHA-256: \`${sha256}\``,
+            `• MD5: \`${md5}\``,
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}hash <teks> untuk teks lainnya.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'uuid') {
     const id = crypto.randomUUID();
-    await adapter.sendText(senderPhone, `🆔 \`${id}\``);
+    await adapter.sendText(
+      senderPhone,
+      spyCard({
+        title: 'UUID V4 GENERATOR',
+        badge: 'RFC 4122',
+        sections: [{ lines: [`\`${id}\``] }],
+        footer: `Ketik ${prefix}uuid lagi untuk menghasilkan ID unik baru.`,
+      }),
+    );
     return id;
   }
 
   if (name === 'json') {
+    if (!text) {
+      const msg = spyUsageError({
+        command: 'json',
+        prefix,
+        reason: 'String JSON untuk divalidasi & dirapikan belum dimasukkan.',
+        usage: `${prefix}json <json_string>`,
+        examples: [
+          `${prefix}json {"bot":"SPY","aktif":true}`,
+          `${prefix}json [1,2,3]`,
+        ],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
     try {
       const formatted = JSON.stringify(JSON.parse(text), null, 2);
       const msg = `\`\`\`json\n${formatted}\n\`\`\``;
       await adapter.sendText(senderPhone, msg);
       return 'JSON valid';
     } catch {
-      const msg = '⚠️ JSON tidak valid. Periksa tanda kutip dan kurung.';
+      const msg = spyUsageError({
+        command: 'json',
+        prefix,
+        reason: 'Sintaks JSON tidak valid — pastikan tanda kutip ganda dan kurung tutup benar.',
+        usage: `${prefix}json <json_string>`,
+        examples: [
+          `${prefix}json {"status":"ok","versi":21}`,
+          `${prefix}json {"items":["a","b"]}`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -243,11 +528,29 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
     const domain = (args[0] || 'github.com').replace(/^https?:\/\//, '').split('/')[0]!;
     try {
       const addresses = await dns.resolve4(domain);
-      const msg = `🌐 *DNS A Record (${domain}):* ${addresses.join(', ')}`;
+      const msg = spyCard({
+        title: 'DNS LOOKUP (A RECORD)',
+        badge: domain,
+        sections: [
+          {
+            lines: [
+              `• Domain: \`${domain}\``,
+              `• Alamat IPv4: ${addresses.map((ip) => `\`${ip}\``).join(', ')}`,
+            ],
+          },
+        ],
+        footer: `Cek domain lain lewat ${prefix}dns cloudflare.com.`,
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     } catch {
-      const msg = `🌐 Gagal resolve DNS untuk *${domain}*.`;
+      const msg = spyUsageError({
+        command: 'dns',
+        prefix,
+        reason: `Record DNS A untuk domain "${domain}" tidak dapat di-resolve.`,
+        usage: `${prefix}dns <domain>`,
+        examples: [`${prefix}dns github.com`, `${prefix}dns google.com`],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -265,12 +568,37 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
       );
       if (weather.ok && weather.data.current_weather) {
         const w = weather.data.current_weather;
-        const msg = `🌤️ *Cuaca ${place.name}, ${place.country}*\n• Suhu: ${w.temperature}°C\n• Kecepatan Angin: ${w.windspeed} km/jam`;
+        const msg = spyCard({
+          title: 'PRAKIRAAN CUACA',
+          badge: place.name.toUpperCase(),
+          sections: [
+            {
+              lines: [
+                `• Wilayah: *${place.name}, ${place.country}*`,
+                `• Suhu Saat Ini: *${w.temperature}°C*`,
+                `• Kecepatan Angin: *${w.windspeed} km/jam*`,
+              ],
+            },
+          ],
+          footer: `Diperbarui pukul ${formatWibTime()} • Cek kota lain lewat ${prefix}cuaca Bandung.`,
+        });
         await adapter.sendText(senderPhone, msg);
         return msg;
       }
     }
-    const msg = `🌤️ Prakiraan *${city}*: Cerah berawan ~29°C (Open-Meteo fallback).`;
+    const msg = spyCard({
+      title: 'PRAKIRAAN CUACA',
+      badge: `${city.toUpperCase()} (OFFLINE)`,
+      sections: [
+        {
+          lines: [
+            `• Wilayah: *${city}*`,
+            '• Perkiraan Lokal: Cerah berawan (~29°C).',
+          ],
+        },
+      ],
+      footer: `Ketik ${prefix}cuaca Surabaya untuk mengecek wilayah lain.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -282,13 +610,41 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
       `https://api.mymemory.translated.net/get?q=${encodeURIComponent(body)}&langpair=id|${encodeURIComponent(targetLang)}`,
     );
     const translated = res.ok ? res.data.responseData?.translatedText : undefined;
-    const msg = `🌍 *Translate (${targetLang}):*\n${translated ?? body}`;
+    const msg = spyCard({
+      title: 'TERJEMAHAN',
+      badge: `ID -> ${targetLang.toUpperCase()}`,
+      sections: [
+        {
+          lines: [
+            `• Teks Asal: "${body}"`,
+            `• Hasil: *${translated ?? body}*`,
+          ],
+        },
+      ],
+      footer: `Lihat kode bahasa valid lewat ${prefix}kodebahasa.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'kodebahasa') {
-    const msg = '🌐 *Kode Bahasa ISO 639-1:* `id` (Indonesia), `en` (Inggris), `ja` (Jepang), `ko` (Korea), `ar` (Arab), `fr` (Prancis), `de` (Jerman).';
+    const msg = spyCard({
+      title: 'KODE BAHASA ISO 639-1',
+      badge: 'TRANSLATE',
+      sections: [
+        {
+          lines: [
+            '• `id` — Indonesia',
+            '• `en` — Inggris',
+            '• `ja` — Jepang',
+            '• `ko` — Korea',
+            '• `ar` — Arab',
+            '• `fr` — Prancis | `de` — Jerman',
+          ],
+        },
+      ],
+      footer: `Contoh penggunaan: ${prefix}translate en Selamat pagi semuanya`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -296,7 +652,19 @@ export async function handleToolsCommand(ctx: CommandExecutionContext): Promise<
   const advOut = await handleAdvancedToolsCommand(ctx);
   if (advOut) return advOut;
 
-  const msg = `🛠️ *!${name}*: ${text || 'Selesai diproses.'}`;
+  const msg = spyCard({
+    title: 'ALAT UTILITAS',
+    badge: `${prefix}${name}`,
+    sections: [
+      {
+        lines: [
+          text ? `• Parameter: "${text}"` : '• Status: Utilitas siap dijalankan.',
+          `• Waktu: ${formatWibTime()}`,
+        ],
+      },
+    ],
+    footer: `Ketik ${prefix}menu tools untuk melihat seluruh daftar utilitas.`,
+  });
   await adapter.sendText(senderPhone, msg);
   return msg;
 }
@@ -308,92 +676,275 @@ export async function handleMakerCommand(ctx: CommandExecutionContext): Promise<
 export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Promise<string> {
   const { command, args, rawArgs, store, adapter, senderPhone, config } = ctx;
   const name = command.name;
-  const prefix = config.prefix;
+  const prefix = ctx.prefix || config.prefix;
+  const ns = ctx.botId ?? 'main';
   const targetPhone = (args[0] || '').replace(/\D/g, '');
   const amount = Number.parseInt(args[1] || '0', 10);
 
   if (name === 'public' || name === 'self' || name === 'onlypremium') {
     await store.updateConfig({ mode: name });
-    const msg = `⚙️ Mode bot diubah menjadi *${name.toUpperCase()}*.`;
+    const msg = spyCard({
+      title: 'OWNER • UPDATE MODE BOT',
+      badge: name.toUpperCase(),
+      sections: [
+        {
+          lines: [
+            `• Mode Sebelumnya: *${config.mode.toUpperCase()}*`,
+            `• Mode Baru: *${name.toUpperCase()}*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif untuk seluruh pesan masuk.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (ctx.botId) {
-    const msg = `🔒 Perintah admin global *${prefix}${name}* hanya dapat dijalankan dari bot utama.`;
+    const msg = spyCard({
+      title: 'AKSES TERBATAS HOSTED BOT',
+      badge: `${prefix}${name}`,
+      sections: [
+        {
+          lines: [
+            `Perintah administrasi global \`${prefix}${name}\` hanya dapat dijalankan dari bot utama platform.`,
+          ],
+        },
+      ],
+      footer: 'Kelola bot hosted kamu lewat menu Web Studio Dashboard.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'addlimit' || name === 'dellimit') {
     if (!targetPhone || !amount) {
-      const msg = `Gunakan: *${prefix}${name} <nomor> <jumlah>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Nomor target atau nominal jumlah limit belum lengkap.',
+        usage: `${prefix}${name} <nomor_wa> <jumlah>`,
+        examples: [
+          `${prefix}${name} 6281234567890 50`,
+          `${prefix}${name} 6285711223344 25`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const target = await store.getOrCreateUser(targetPhone);
     const delta = name === 'addlimit' ? amount : -amount;
+    const prevLimit = target.limitRemaining;
     const updated = await store.updateUser(targetPhone, {
-      limitRemaining: Math.max(0, target.limitRemaining + delta),
+      limitRemaining: Math.max(0, prevLimit + delta),
     });
-    const msg = `✅ Limit *${targetPhone}* sekarang: *${updated?.limitRemaining}*.`;
+    const newLimit = updated?.limitRemaining ?? Math.max(0, prevLimit + delta);
+    const msg = spyCard({
+      title: 'OWNER • UPDATE LIMIT',
+      sections: [
+        {
+          lines: [
+            `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+            `• Aksi: *${name === 'addlimit' ? `+${formatNumber(amount)}` : `-${formatNumber(amount)}`} Limit*`,
+            `• Saldo Limit: ${formatNumber(prevLimit)} → *${formatNumber(newLimit)}*`,
+            `• Status Akun: ${target.premium ? target.vipTier : 'Free'}`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif di database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'resetlimit') {
-    const val = Number.parseInt(args[0] || String(config.defaultDailyLimit), 10) || 25;
-    const count = await store.resetAllLimits(val);
-    const msg = `♻️ Limit seluruh *${count}* pengguna direset ke *${val}*.`;
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${senderPhone}`,
+      command: 'resetlimit',
+      prefix,
+      args,
+      title: 'KONFIRMASI RESET MASSAL',
+      impactSummary: '',
+      riskLevel: 'CRITICAL',
+    });
+    const cleanVal =
+      Number.parseInt(gate.cleanArgs[0] || String(config.defaultDailyLimit), 10) ||
+      config.defaultDailyLimit;
+    if (!gate.confirmed) {
+      const allUsers = await store.listUsers();
+      const eligibleCount = allUsers.filter((u) => !u.premium).length;
+      const card = spyCard({
+        title: 'KONFIRMASI RESET MASSAL',
+        sections: [
+          {
+            lines: [
+              `• Perintah: \`${gate.cleanRawArgs ? `${prefix}resetlimit ${gate.cleanRawArgs}` : `${prefix}resetlimit`}\``,
+              `• Dampak: *${formatNumber(eligibleCount)} User* akan direset ke kuota harian standar (${formatNumber(cleanVal)} Limit)`,
+              '• Pengecualian: User Premium & Owner',
+            ],
+          },
+          {
+            heading: 'Lanjutkan Eksekusi',
+            lines: [
+              `Ketik \`${gate.cleanRawArgs ? `${prefix}resetlimit ${gate.cleanRawArgs} --confirm` : `${prefix}resetlimit --confirm`}\` dalam`,
+              '*30 detik* untuk memproses.',
+            ],
+          },
+        ],
+        footer: 'Aksi ini dicatat ke Audit Log Dashboard.',
+      });
+      await adapter.sendText(senderPhone, card);
+      return card;
+    }
+    const count = await store.resetAllLimits(cleanVal);
+    const msg = spyCard({
+      title: 'OWNER • RESET LIMIT MASSAL',
+      badge: `${formatNumber(count)} USER`,
+      sections: [
+        {
+          lines: [
+            `• Kuota Baru: *${formatNumber(cleanVal)} Limit*`,
+            `• Akun Diperbarui: *${formatNumber(count)} pengguna*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif di database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'addpoint' || name === 'delpoint') {
     if (!targetPhone || !amount) {
-      const msg = `Gunakan: *${prefix}${name} <nomor> <jumlah>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Nomor tujuan atau jumlah points belum dimasukkan.',
+        usage: `${prefix}${name} <nomor_wa> <jumlah>`,
+        examples: [
+          `${prefix}${name} 6281234567890 1000`,
+          `${prefix}${name} 6285711223344 500`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    await store.getOrCreateUser(targetPhone);
+    const target = await store.getOrCreateUser(targetPhone);
+    const prevPoints = target.points;
     const updated = await store.updateUser(targetPhone, {
       pointsDelta: name === 'addpoint' ? amount : -amount,
     });
-    const msg = `✅ Points *${targetPhone}* sekarang: *${updated?.points.toLocaleString('id-ID')}*.`;
+    const newPoints = updated?.points ?? prevPoints;
+    const msg = spyCard({
+      title: 'OWNER • UPDATE POINTS',
+      sections: [
+        {
+          lines: [
+            `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+            `• Aksi: *${name === 'addpoint' ? `+${formatNumber(amount)}` : `-${formatNumber(amount)}`} Points*`,
+            `• Saldo Dompet: ${formatNumber(prevPoints)} → *${formatNumber(newPoints)}*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif di database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'addexp' || name === 'delexp') {
     if (!targetPhone || !amount) {
-      const msg = `Gunakan: *${prefix}${name} <nomor> <jumlah>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Nomor tujuan atau jumlah EXP belum dimasukkan.',
+        usage: `${prefix}${name} <nomor_wa> <jumlah>`,
+        examples: [
+          `${prefix}${name} 6281234567890 500`,
+          `${prefix}${name} 6285711223344 250`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const target = await store.getOrCreateUser(targetPhone);
     const nextExp = Math.max(0, target.exp + (name === 'addexp' ? amount : -amount));
     const updated = await store.updateUser(targetPhone, { exp: nextExp });
-    const msg = `✅ EXP *${targetPhone}*: ${updated?.exp} (Lv.${updated?.level}).`;
+    const msg = spyCard({
+      title: 'OWNER • UPDATE EXP',
+      sections: [
+        {
+          lines: [
+            `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+            `• Aksi: *${name === 'addexp' ? `+${formatNumber(amount)}` : `-${formatNumber(amount)}`} EXP*`,
+            `• EXP Baru: *${formatNumber(updated?.exp ?? nextExp)}* (Lv.${updated?.level ?? target.level})`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif di database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'addlevel' || name === 'dellevel') {
     if (!targetPhone || !amount) {
-      const msg = `Gunakan: *${prefix}${name} <nomor> <jumlah_level>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Nomor target atau jumlah level belum dimasukkan.',
+        usage: `${prefix}${name} <nomor_wa> <jumlah_level>`,
+        examples: [
+          `${prefix}${name} 6281234567890 5`,
+          `${prefix}${name} 6285711223344 2`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const target = await store.getOrCreateUser(targetPhone);
     const nextLevel = Math.max(1, target.level + (name === 'addlevel' ? amount : -amount));
     const updated = await store.updateUser(targetPhone, { level: nextLevel });
-    const msg = `✅ Level *${targetPhone}* sekarang: *Lv.${updated?.level}*.`;
+    const msg = spyCard({
+      title: 'OWNER • UPDATE LEVEL',
+      sections: [
+        {
+          lines: [
+            `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+            `• Level: ${target.level} → *Lv.${updated?.level ?? nextLevel}*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif di database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'resetpoint' || name === 'resetlevel') {
     const users = await store.listUsers();
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${senderPhone}`,
+      command: name,
+      prefix,
+      args,
+      title: 'KONFIRMASI RESET MASSAL',
+      impactSummary:
+        name === 'resetpoint'
+          ? `*${formatNumber(users.length)} User* akan direset saldo Wallet Points & Bank ATM ke 0 secara permanen.`
+          : `*${formatNumber(users.length)} User* akan direset ke Level 1 & 0 EXP.`,
+      riskLevel: 'CRITICAL',
+    });
+    if (!gate.confirmed) {
+      await adapter.sendText(senderPhone, gate.promptCard!);
+      return gate.promptCard!;
+    }
     for (const u of users) {
       if (name === 'resetpoint') {
         await store.updateUser(u.phone, { points: 0, bankBalance: 0 });
@@ -401,70 +952,194 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
         await store.updateUser(u.phone, { level: 1, exp: 0 });
       }
     }
-    const msg =
-      name === 'resetpoint'
-        ? `♻️ Points & Bank seluruh *${users.length}* pengguna direset ke 0.`
-        : `♻️ Level & EXP seluruh *${users.length}* pengguna direset ke Lv.1 (0 EXP).`;
+    const msg = spyCard({
+      title: `OWNER • RESET ${name === 'resetpoint' ? 'POINTS' : 'LEVEL'}`,
+      badge: `${formatNumber(users.length)} USER`,
+      sections: [
+        {
+          lines: [
+            name === 'resetpoint'
+              ? `• Cakupan: Seluruh Wallet & Bank ATM (*${formatNumber(users.length)} user*) direset ke 0.`
+              : `• Cakupan: Seluruh Level (*${formatNumber(users.length)} user*) direset ke Lv.1 (0 EXP).`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan massal telah disinkronkan ke database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'addprem' || name === 'delprem') {
     if (!targetPhone) {
-      const msg = `Gunakan: *${prefix}${name} <nomor> [hari] [PRO|ULTIMATE]*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Nomor tujuan untuk perubahan status Premium belum dimasukkan.',
+        usage: `${prefix}${name} <nomor_wa> [hari] [PRO|ULTIMATE]`,
+        examples: [
+          `${prefix}${name} 6281234567890 30 PRO`,
+          `${prefix}${name} 6285711223344 30 ULTIMATE`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    await store.getOrCreateUser(targetPhone);
+    const target = await store.getOrCreateUser(targetPhone);
     const isAdd = name === 'addprem';
     const days = Math.max(1, amount || 30);
     const tierArg = (args[2] || '').toUpperCase();
     const vipTier = isAdd ? (tierArg === 'ULTIMATE' || tierArg === 'MAX' ? 'ULTIMATE' : 'PRO') : 'FREE';
+    const expIso = isAdd ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
     await store.updateUser(targetPhone, {
       premium: isAdd,
       vipTier,
-      premiumExpiredAt: isAdd ? new Date(Date.now() + days * 86_400_000).toISOString() : null,
+      premiumExpiredAt: expIso,
     });
-    const msg = isAdd
-      ? `⭐ Nomor *${targetPhone}* kini berstatus *PREMIUM ${vipTier}* (${days} hari).`
-      : `ℹ️ Status Premium *${targetPhone}* dicabut (FREE).`;
+    const msg = spyCard({
+      title: isAdd ? 'OWNER • AKTIFKAN PREMIUM' : 'OWNER • CABUT PREMIUM',
+      badge: vipTier,
+      sections: [
+        {
+          lines: [
+            `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+            `• Paket Baru: *${vipTier}*`,
+            isAdd && expIso ? `• Berlaku Hingga: *${formatWibTime(expIso, 'datetime')}* (${days} hari)` : '• Status: Kembali ke kuota Free standar',
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Perubahan langsung aktif di database.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'listpremium') {
     const prems = (await store.listUsers()).filter((u) => u.premium);
-    const msg =
-      prems.length === 0
-        ? 'Belum ada pengguna Premium.'
-        : `⭐ *Daftar Pengguna Premium (${prems.length}):*\n` +
-          prems.map((u) => `• ${u.pushName} (${u.phone})`).join('\n');
+    if (prems.length === 0) {
+      const msg = spyEmptyList({
+        title: 'DAFTAR PENGGUNA PREMIUM',
+        description: 'Belum ada pengguna yang terdaftar pada paket PRO maupun ULTIMATE.',
+        nextCommand: `${prefix}addprem 6281234567890 30 PRO`,
+        footer: `Aktifkan paket member lewat ${prefix}addprem <nomor> <hari> <PRO|ULTIMATE>.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'DAFTAR PENGGUNA PREMIUM',
+      badge: `${formatNumber(prems.length)} USER`,
+      sections: [
+        {
+          lines: prems.map(
+            (u) => `• *${u.pushName}* (\`${maskPhone(u.phone)}\`) — *${u.vipTier}*`,
+          ),
+        },
+      ],
+      footer: `Diperiksa pukul ${formatWibTime()}.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'ban' || name === 'unban') {
     if (!targetPhone) {
-      const msg = `Gunakan: *${prefix}${name} <nomor>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Nomor WhatsApp pengguna target belum dimasukkan.',
+        usage: `${prefix}${name} <nomor_wa> [alasan]`,
+        examples: [
+          `${prefix}${name} 6281234567890`,
+          `${prefix}${name} 6285711223344 Spam webhook berulang`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    await store.getOrCreateUser(targetPhone);
     const isBan = name === 'ban';
-    const reason = args.slice(1).join(' ') || 'Pelanggaran aturan bot';
-    await store.updateUser(targetPhone, { banned: isBan, banReason: isBan ? reason : null });
-    const msg = isBan ? `🚫 *${targetPhone}* diblokir (${reason}).` : `✅ Blokir *${targetPhone}* dibuka.`;
+    if (isBan) {
+      const gate = checkTwoStepConfirmation({
+        scopeKey: `${ns}:${senderPhone}`,
+        command: 'ban',
+        prefix,
+        args,
+        title: 'KONFIRMASI PEMBLOKIRAN USER',
+        impactSummary: `Nomor \`${maskPhone(targetPhone)}\` akan diblokir dari seluruh layanan bot utama.`,
+        riskLevel: 'HIGH',
+      });
+      if (!gate.confirmed) {
+        await adapter.sendText(senderPhone, gate.promptCard!);
+        return gate.promptCard!;
+      }
+      const cleanArgsNoFlag = gate.cleanArgs;
+      const reason = cleanArgsNoFlag.slice(1).join(' ') || 'Pelanggaran ketentuan layanan';
+      const target = await store.getOrCreateUser(targetPhone);
+      await store.updateUser(targetPhone, { banned: true, banReason: reason });
+      const msg = spyCard({
+        title: 'OWNER • BLOKIR PENGGUNA',
+        badge: 'BANNED',
+        sections: [
+          {
+            lines: [
+              `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+              `• Alasan: ${reason}`,
+              `• Waktu: ${formatWibTime()}`,
+            ],
+          },
+        ],
+        footer: `Buka kembali kapan saja dengan ${prefix}unban ${targetPhone}.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+
+    const target = await store.getOrCreateUser(targetPhone);
+    await store.updateUser(targetPhone, { banned: false, banReason: null });
+    const msg = spyCard({
+      title: 'OWNER • PULIHKAN PENGGUNA',
+      badge: 'AKTIF',
+      sections: [
+        {
+          lines: [
+            `• Target: *${target.pushName}* (\`${maskPhone(targetPhone)}\`)`,
+            '• Status Akses: *Pulih Sepenuhnya*',
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Pengguna dapat langsung memakai seluruh perintah kembali.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'listban') {
     const banned = (await store.listUsers()).filter((u) => u.banned);
-    const msg =
-      banned.length === 0
-        ? 'Tidak ada pengguna yang diblokir.'
-        : `🚫 *Daftar Banned (${banned.length}):*\n` +
-          banned.map((u) => `• ${u.phone} — ${u.banReason ?? 'Banned'}`).join('\n');
+    if (banned.length === 0) {
+      const msg = spyEmptyList({
+        title: 'DAFTAR BANNED',
+        description: 'Tidak ada akun pengguna yang sedang berstatus diblokir saat ini.',
+        nextCommand: `${prefix}listpremium`,
+        footer: `Semua pengguna tercatat berada dalam status aktif.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'DAFTAR PENGGUNA DIBLOKIR',
+      badge: `${formatNumber(banned.length)} USER`,
+      sections: [
+        {
+          lines: banned.map(
+            (u) => `• \`${maskPhone(u.phone)}\` — ${u.banReason ?? 'Diblokir Owner'}`,
+          ),
+        },
+      ],
+      footer: `Pulihkan akses menggunakan ${prefix}unban <nomor>.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -472,7 +1147,16 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
   if (name === 'createredeem') {
     const [code = '', ptsStr = '500', limStr = '10'] = rawArgs.split('|');
     if (!code.trim()) {
-      const msg = `Gunakan: *${prefix}createredeem <kode>|<points>|<limit>*`;
+      const msg = spyUsageError({
+        command: 'createredeem',
+        prefix,
+        reason: 'Nama kode voucher redeem belum diisi.',
+        usage: `${prefix}createredeem <kode>|<points>|<limit>`,
+        examples: [
+          `${prefix}createredeem PROMO2026|1000|15`,
+          `${prefix}createredeem WEEKEND500|500|10`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
@@ -481,25 +1165,80 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
       rewardPoints: Number.parseInt(ptsStr, 10) || 500,
       rewardLimit: Number.parseInt(limStr, 10) || 10,
     });
-    const msg = `🎟️ Kode *${created.code}* dibuat (+${created.rewardPoints} pts, +${created.rewardLimit} limit).`;
+    const msg = spyCard({
+      title: 'OWNER • KODE REDEEM BARU',
+      badge: created.code,
+      sections: [
+        {
+          lines: [
+            `• Kode Voucher: \`${created.code}\``,
+            `• Hadiah: *+${formatNumber(created.rewardPoints)} Points* & *+${formatNumber(created.rewardLimit)} Limit*`,
+            `• Kuota Klaim: *${created.maxUses} kali*`,
+          ],
+        },
+      ],
+      footer: `Bagikan ke pengguna untuk diklaim lewat ${prefix}redeem ${created.code}.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'delredeem') {
-    const ok = await store.deleteRedeemCode(args[0] || '');
-    const msg = ok ? `🗑️ Kode redeem dihapus.` : '❌ Kode tidak ditemukan.';
+    const targetCode = (args[0] || '').trim();
+    if (!targetCode) {
+      const msg = spyUsageError({
+        command: 'delredeem',
+        prefix,
+        reason: 'Nama kode voucher yang akan dihapus belum dimasukkan.',
+        usage: `${prefix}delredeem <kode_voucher>`,
+        examples: [`${prefix}delredeem PROMO2026`, `${prefix}listredeem`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const ok = await store.deleteRedeemCode(targetCode);
+    const msg = ok
+      ? spyCard({
+          title: 'KODE REDEEM DIHAPUS',
+          badge: targetCode.toUpperCase(),
+          sections: [{ lines: [`Voucher \`${targetCode.toUpperCase()}\` telah dicabut dari sistem.`] }],
+          footer: `Cek daftar sisa voucher aktif melalui ${prefix}listredeem.`,
+        })
+      : spyCard({
+          title: 'KODE REDEEM TIDAK DITEMUKAN',
+          badge: targetCode.toUpperCase(),
+          sections: [{ lines: [`Kode \`${targetCode.toUpperCase()}\` tidak terdaftar.`] }],
+          footer: `Lihat kode valid melalui ${prefix}listredeem.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'listredeem') {
     const list = await store.listRedeemCodes();
-    const msg =
-      list.length === 0
-        ? 'Belum ada kode redeem aktif.'
-        : `🎟️ *Kode Redeem (${list.length}):*\n` +
-          list.map((r) => `• ${r.code} (${r.usedCount}/${r.maxUses}) — +${r.rewardPoints}pts`).join('\n');
+    if (list.length === 0) {
+      const msg = spyEmptyList({
+        title: 'DAFTAR KODE REDEEM',
+        description: 'Belum ada kode redeem aktif yang tersedia untuk diklaim pengguna.',
+        nextCommand: `${prefix}createredeem BONUS1000|1000|20`,
+        footer: `Buat voucher baru kapan saja dengan ${prefix}createredeem.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'DAFTAR KODE REDEEM',
+      badge: `${formatNumber(list.length)} KODE`,
+      sections: [
+        {
+          lines: list.map(
+            (r) =>
+              `• \`${r.code}\` (${r.usedCount}/${r.maxUses}) — +${formatNumber(r.rewardPoints)} pts`,
+          ),
+        },
+      ],
+      footer: `Klaim voucher melalui ${prefix}redeem <kode>.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -509,22 +1248,69 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
       ? rawArgs.split('|', 2)
       : [rawArgs, ctx.quotedText ?? ''];
     if (!keyword.trim() || !reply.trim()) {
-      const msg = `Gunakan: *${prefix}${name} <keyword>|<balasan>*`;
+      const msg = spyUsageError({
+        command: name,
+        prefix,
+        reason: 'Kata pemicu atau isi balasan otomatis belum lengkap.',
+        usage: `${prefix}${name} <keyword>|<isi_balasan>`,
+        examples: [
+          `${prefix}${name} harga|Cek paket lengkap dengan ketik ${prefix}upgrade`,
+          `${prefix}${name} jam buka|Admin aktif 08:00 - 22:00 WIB`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
     const item = await store.addAutoRespon(keyword, reply, senderPhone);
-    const msg = `🤖 Auto-respon *"${item.keyword}"* ${name === 'upres' ? 'diperbarui' : 'disimpan'}.`;
+    const msg = spyCard({
+      title: 'OWNER • AUTO-RESPON DISIMPAN',
+      badge: name === 'upres' ? 'DIPERBARUI' : 'AKTIF',
+      sections: [
+        {
+          lines: [
+            `• Pemicu: *"${item.keyword}"*`,
+            `• Balasan: "${item.reply.slice(0, 120)}"`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: `Lihat seluruh aturan aktif dengan ${prefix}listrespon.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'resetrespon') {
     const existing = await store.listAutoRespon();
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${senderPhone}`,
+      command: 'resetrespon',
+      prefix,
+      args,
+      title: 'KONFIRMASI RESET AUTO-RESPON',
+      impactSummary: `*${formatNumber(existing.length)} aturan auto-respon* akan dihapus permanen dari database.`,
+      riskLevel: 'HIGH',
+    });
+    if (!gate.confirmed) {
+      await adapter.sendText(senderPhone, gate.promptCard!);
+      return gate.promptCard!;
+    }
     for (const rule of existing) {
       await store.deleteAutoRespon(rule.keyword);
     }
-    const msg = `🗑️ Seluruh *${existing.length}* aturan auto-respon dihapus.`;
+    const msg = spyCard({
+      title: 'OWNER • RESET AUTO-RESPON',
+      badge: `${formatNumber(existing.length)} DIHAPUS`,
+      sections: [
+        {
+          lines: [
+            `• Aturan Dihapus: *${formatNumber(existing.length)} entri*`,
+            `• Waktu: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: `Tambahkan aturan baru lewat ${prefix}addrespon <keyword>|<balasan>.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -532,27 +1318,48 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
   if (name === 'jadwalpesan') {
     const [when = '', text = ''] = rawArgs.split('|', 2);
     if (!when.trim() || !text.trim()) {
-      const msg = `Gunakan: *${prefix}jadwalpesan <HH:mm|menit>|<pesan>*\nContoh: *${prefix}jadwalpesan 07:00|Selamat pagi semua!*`;
+      const msg = spyUsageError({
+        command: 'jadwalpesan',
+        prefix,
+        reason: 'Waktu jadwal (HH:mm atau menit) maupun isi pesan belum diisi.',
+        usage: `${prefix}jadwalpesan <HH:mm|menit>|<pesan>`,
+        examples: [
+          `${prefix}jadwalpesan 07:00|Selamat pagi semuanya!`,
+          `${prefix}jadwalpesan 30|Pengingat meeting dalam 5 menit`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const ns = ctx.botId ?? 'main';
     const automation = ctx.automation ?? new BaileysAutomationService(null);
     const rootState = await automation.getState(ns);
     const isDailyClock = /^\d{2}:\d{2}$/.test(when.trim());
     const mins = Math.max(1, Number.parseInt(when.trim(), 10) || 1);
+    const triggerAt = Date.now() + mins * 60_000;
     rootState.scheduledMessages.push({
       id: crypto.randomUUID().slice(0, 6),
       chatId: ctx.replyJid ?? senderPhone,
       text: text.trim(),
       daily: isDailyClock,
       timeHHMM: isDailyClock ? when.trim() : undefined,
-      triggerAt: Date.now() + mins * 60_000,
+      triggerAt,
     });
     await automation.persistState(ns);
-    const msg = isDailyClock
-      ? `⏰ Pesan harian dijadwalkan setiap jam *${when.trim()}*.`
-      : `⏰ Pesan dijadwalkan terkirim dalam *${mins} menit*.`;
+    const msg = spyCard({
+      title: 'PESAN TERJADWAL',
+      badge: isDailyClock ? when.trim() : `+${mins} MENIT`,
+      sections: [
+        {
+          lines: [
+            isDailyClock
+              ? `• Jadwal Berulang: Setiap hari jam *${when.trim()} WIB*`
+              : `• Jadwal Kirim: *${formatWibTime(triggerAt)}* (${mins} menit lagi)`,
+            `• Pesan: "${text.trim()}"`,
+          ],
+        },
+      ],
+      footer: 'Jadwal pesan disimpan aktif oleh scheduler.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
@@ -567,54 +1374,162 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
       const btns = (payload.buttons ?? []).map(
         (b, i) => `[${i + 1}] *${b.title ?? b.text ?? b.id ?? `Opsi ${i + 1}`}*`,
       );
-      const rendered = [
-        payload.text || '🔘 *Pesan Interaktif SPY*',
-        btns.length > 0 ? `\n${btns.join('\n')}` : '',
-        payload.footer ? `\n_${payload.footer}_` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const rendered = spyCard({
+        title: 'PESAN INTERAKTIF',
+        badge: 'BUTTONS',
+        sections: [
+          {
+            lines: [
+              payload.text || 'Silakan pilih salah satu opsi di bawah:',
+              ...btns,
+            ],
+          },
+        ],
+        footer: payload.footer || `Balas menggunakan salah satu opsi di atas.`,
+      });
       await adapter.sendText(senderPhone, rendered);
       return 'Interactive button message dikirim';
     } catch {
-      const msg = `Format JSON tidak valid. Contoh:\n\`${prefix}createbutton {"text":"Pilih menu","buttons":[{"text":"!menu"},{"text":"!daily"}]}\``;
+      const msg = spyUsageError({
+        command: 'createbutton',
+        prefix,
+        reason: 'Payload JSON tombol interaktif tidak valid.',
+        usage: `${prefix}createbutton <json_object>`,
+        examples: [
+          `${prefix}createbutton {"text":"Pilih menu","buttons":[{"text":"${prefix}menu"},{"text":"${prefix}daily"}]}`,
+          `${prefix}createbutton {"text":"Konfirmasi","buttons":[{"text":"Ya"}]}`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
   }
 
   if (name === 'delrespon') {
-    const ok = await store.deleteAutoRespon(rawArgs);
-    const msg = ok ? '🗑️ Auto-respon dihapus.' : '❌ Keyword tidak ditemukan.';
+    const keyInput = rawArgs.trim();
+    if (!keyInput) {
+      const msg = spyUsageError({
+        command: 'delrespon',
+        prefix,
+        reason: 'Keyword aturan auto-respon yang ingin dihapus belum diisi.',
+        usage: `${prefix}delrespon <keyword>`,
+        examples: [`${prefix}delrespon halo spy`, `${prefix}listrespon`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const ok = await store.deleteAutoRespon(keyInput);
+    const msg = ok
+      ? spyCard({
+          title: 'AUTO-RESPON DIHAPUS',
+          badge: keyInput.slice(0, 16),
+          sections: [{ lines: [`Aturan pemicu *"${keyInput}"* telah dihapus.`] }],
+          footer: `Cek daftar sisa aturan lewat ${prefix}listrespon.`,
+        })
+      : spyCard({
+          title: 'KEYWORD TIDAK DITEMUKAN',
+          badge: keyInput.slice(0, 16),
+          sections: [{ lines: [`Tidak ditemukan aturan auto-respon untuk *"${keyInput}"*.`] }],
+          footer: `Lihat seluruh pemicu lewat ${prefix}listrespon.`,
+        });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'listrespon') {
     const list = await store.listAutoRespon();
-    const msg =
-      list.length === 0
-        ? 'Belum ada aturan auto-respon.'
-        : `🤖 *Auto-Respon (${list.length}):*\n` +
-          list.map((r) => `• "${r.keyword}" → ${r.reply}`).join('\n');
+    if (list.length === 0) {
+      const msg = spyEmptyList({
+        title: 'DAFTAR AUTO-RESPON',
+        description: 'Belum ada aturan balasan otomatis yang terdaftar di bot.',
+        nextCommand: `${prefix}addrespon halo|Halo! Ketik ${prefix}menu untuk daftar fitur.`,
+        footer: `Tambahkan balasan cepat menggunakan ${prefix}addrespon.`,
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const msg = spyCard({
+      title: 'DAFTAR AUTO-RESPON',
+      badge: `${formatNumber(list.length)} ATURAN`,
+      sections: [
+        {
+          lines: list.map((r) => `• *"${r.keyword}"* → ${r.reply.slice(0, 80)}`),
+        },
+      ],
+      footer: `Hapus aturan dengan ${prefix}delrespon <keyword>.`,
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
   if (name === 'broadcast') {
-    if (!rawArgs.trim()) {
-      const msg = `Gunakan: *${prefix}broadcast <pesan>*`;
+    const users = (await store.listUsers()).filter((u) => !u.banned);
+    const gate = checkTwoStepConfirmation({
+      scopeKey: `${ns}:${senderPhone}`,
+      command: 'broadcast',
+      prefix,
+      args,
+      title: 'KONFIRMASI BROADCAST MASSAL',
+      impactSummary: `Pesan pengumuman akan dikirim serentak ke *${formatNumber(users.length)} pengguna* aktif.`,
+      riskLevel: 'HIGH',
+    });
+    if (!gate.cleanRawArgs) {
+      const msg = spyUsageError({
+        command: 'broadcast',
+        prefix,
+        reason: 'Isi pengumuman untuk siaran massal belum ditulis.',
+        usage: `${prefix}broadcast <pesan_pengumuman>`,
+        examples: [
+          `${prefix}broadcast Pemeliharaan server selesai, fitur normal kembali!`,
+          `${prefix}broadcast Gunakan kode SPYLAUNCH2026 lewat ${prefix}redeem`,
+        ],
+      });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const users = (await store.listUsers()).filter((u) => !u.banned);
-    for (const u of users) {
-      await adapter.sendText(u.phone, `📢 *Pengumuman ${config.botName}:*\n${rawArgs.trim()}`);
+    if (!gate.confirmed) {
+      await adapter.sendText(senderPhone, gate.promptCard!);
+      return gate.promptCard!;
     }
-    const msg = `📢 Broadcast resmi dikirim ke *${users.length}* pengguna.`;
+    const broadcastCard = spyCard({
+      title: `PENGUMUMAN ${config.botName}`,
+      badge: 'RESMI',
+      sections: [
+        {
+          lines: [
+            gate.cleanRawArgs,
+            `• Dikirim: ${formatWibTime(new Date(), 'datetime')}`,
+          ],
+        },
+      ],
+      footer: `Pesan resmi dari pengelola ${config.botName}.`,
+    });
+    for (const u of users) {
+      await adapter.sendText(u.phone, broadcastCard);
+    }
+    const msg = spyCard({
+      title: 'OWNER • BROADCAST TERKIRIM',
+      badge: `${formatNumber(users.length)} PENERIMA`,
+      sections: [
+        {
+          lines: [
+            `• Total Target: *${formatNumber(users.length)} pengguna*`,
+            `• Waktu Selesai: ${formatWibTime()}`,
+          ],
+        },
+      ],
+      footer: 'Distribusi siaran massal selesai dicatat di Audit Log.',
+    });
     await adapter.sendText(senderPhone, msg);
     return msg;
   }
 
-  return 'Owner command selesai';
+  const fallback = spyCard({
+    title: 'OWNER • CLOUD CONSOLE',
+    badge: `${prefix}${name}`,
+    sections: [{ lines: [`Perintah owner \`${prefix}${name}\` selesai dieksekusi.`] }],
+    footer: `Ketik ${prefix}menu owner untuk daftar perintah pengelola lengkap.`,
+  });
+  await adapter.sendText(senderPhone, fallback);
+  return fallback;
 }

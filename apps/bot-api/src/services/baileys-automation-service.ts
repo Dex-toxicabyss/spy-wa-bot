@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { WAMessage } from '@whiskeysockets/baileys';
+import type { WAMessage } from 'baileys';
 import type { Redis } from 'ioredis';
 
 export interface CachedWaMessage {
@@ -20,6 +20,7 @@ export interface CachedWaMessage {
   rawMessage?: WAMessage;
   isBotRecovery?: boolean;
   recoveryDepth?: number;
+  fromHistorySync?: boolean;
 }
 
 export interface GroupTransactionItem {
@@ -188,9 +189,27 @@ function createDefaultGroupState(): GroupConfigState {
     absenUsers: [],
     voteState: null,
     trxTemplates: {
-      proses: '⏳ *TRANSAKSI DIPROSES*\n• ID: {id}\n• Catatan: {note}',
-      done: '✅ *TRANSAKSI SELESAI*\n• ID: {id}\n• Catatan: {note}',
-      batal: '❌ *TRANSAKSI DIBATALKAN*\n• ID: {id}\n• Catatan: {note}',
+      proses: [
+        '╭───「 *TRANSAKSI DIPROSES* 」',
+        '│ • Order ID: `{id}`',
+        '│ • Catatan: {note}',
+        '╰──────────────────────',
+        '_Pesanan sedang dikerjakan oleh admin._',
+      ].join('\n'),
+      done: [
+        '╭───「 *TRANSAKSI SELESAI* 」',
+        '│ • Order ID: `{id}`',
+        '│ • Catatan: {note}',
+        '╰──────────────────────',
+        '_Terima kasih telah bertransaksi di grup ini._',
+      ].join('\n'),
+      batal: [
+        '╭───「 *TRANSAKSI DIBATALKAN* 」',
+        '│ • Order ID: `{id}`',
+        '│ • Catatan: {note}',
+        '╰──────────────────────',
+        '_Hubungi admin grup jika butuh info lanjutan._',
+      ].join('\n'),
     },
     transactions: [],
     birthdays: {},

@@ -23,6 +23,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   useAuthSessionQuery,
   useBroadcastMutation,
+  useCommandsQuery,
   useSimulatorDispatchMutation,
 } from '@/lib/queries';
 import { useUiStore } from '@/store/ui-store';
@@ -40,22 +41,25 @@ const BroadcastSchema = z.object({
 });
 type BroadcastValues = z.infer<typeof BroadcastSchema>;
 
-const QUICK_COMMANDS = [
-  '!menu',
-  '!menu sticker',
-  '!brat deploy jumat',
-  '!qr https://spybot.dev',
-  '!barcode SPY-2026-V21',
-  '!weton 1945-08-17',
-  '!daily',
-  '!tebakkata',
-  '!topdf Laporan|Build sukses 100%',
-  '!kick @6285711223344',
+const QUICK_COMMAND_TEMPLATES = [
+  'menu',
+  'menu sticker',
+  'brat deploy jumat',
+  'qr https://spybot.dev',
+  'barcode SPY-2026-V21',
+  'weton 1945-08-17',
+  'daily',
+  'tebakkata',
+  'topdf Laporan|Build selesai 100%',
+  'kick @6285711223344',
 ];
 
 function SimulatorContent() {
   const dispatchMut = useSimulatorDispatchMutation();
   const broadcastMut = useBroadcastMutation();
+  const { data: commandsData } = useCommandsQuery();
+  const activePrefix = commandsData?.activePrefix || '!';
+  const quickCommands = QUICK_COMMAND_TEMPLATES.map((tpl) => `${activePrefix}${tpl}`);
   const { simulatorHistory, appendSimulatorTurns, clearSimulatorHistory } = useUiStore();
   const [lastPayload, setLastPayload] = useState<unknown>(null);
 
@@ -64,7 +68,7 @@ function SimulatorContent() {
     defaultValues: {
       senderPhone: '6281234567890',
       senderName: 'Raffa',
-      messageText: '!menu',
+      messageText: `${activePrefix}menu`,
     },
   });
 
@@ -171,8 +175,8 @@ function SimulatorContent() {
                 {simulatorHistory.length === 0 ? (
                   <div className="mx-auto max-w-sm rounded-xl border bg-white/90 p-4 text-center text-xs text-muted-foreground shadow-xs">
                     Click a quick preset below or type{' '}
-                    <code className="font-mono font-semibold text-primary">!menu</code> to test the
-                    live command dispatcher.
+                    <code className="font-mono font-semibold text-primary">{activePrefix}menu</code>{' '}
+                    to test the live command dispatcher.
                   </div>
                 ) : null}
 
@@ -247,7 +251,7 @@ function SimulatorContent() {
 
             <CardContent className="space-y-3 border-t bg-card p-3">
               <div className="flex flex-wrap gap-1.5">
-                {QUICK_COMMANDS.map((preset) => (
+                {quickCommands.map((preset) => (
                   <Button
                     key={preset}
                     type="button"
@@ -280,7 +284,7 @@ function SimulatorContent() {
                 <div className="flex gap-2">
                   <Input
                     {...form.register('messageText')}
-                    placeholder="Type a command like !menu, !brat hello, !weton 1945-08-17..."
+                    placeholder={`Type a command like ${activePrefix}menu, ${activePrefix}brat hello, ${activePrefix}weton 1945-08-17...`}
                     className="font-mono text-xs"
                   />
                   <Button type="submit" disabled={dispatchMut.isPending} className="gap-1.5">

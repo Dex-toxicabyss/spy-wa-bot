@@ -23,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useRpgOverviewQuery } from '@/lib/queries';
+import { useCommandsQuery, useRpgOverviewQuery } from '@/lib/queries';
 
 const TIER_BADGE_STYLES: Record<string, string> = {
   ULTIMATE: 'border-violet-300 bg-violet-500/15 text-violet-900',
@@ -40,6 +40,8 @@ const RARITY_BADGE_STYLES: Record<string, string> = {
 
 function RpgOverviewPage() {
   const { data, isLoading, error } = useRpgOverviewQuery();
+  const { data: commandsData } = useCommandsQuery();
+  const activePrefix = commandsData?.activePrefix || '!';
 
   if (isLoading) {
     return (
@@ -214,7 +216,8 @@ function RpgOverviewPage() {
             Global Wealth & Level Leaderboard
           </CardTitle>
           <CardDescription>
-            Ranked by total wealth (Wallet Points + ATM Bank). Users who ran !hidetop are excluded.
+            Ranked by total wealth (Wallet Points + ATM Bank). Users who ran {activePrefix}hidetop
+            are excluded.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
@@ -300,7 +303,9 @@ function RpgOverviewPage() {
               <Shield className="size-4 text-primary" />
               Active RPG Guilds
             </CardTitle>
-            <CardDescription>Created via !guild create by PRO & ULTIMATE players</CardDescription>
+            <CardDescription>
+              Created via {activePrefix}guild create by PRO & ULTIMATE players
+            </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -320,7 +325,8 @@ function RpgOverviewPage() {
                       colSpan={5}
                       className="py-6 text-center text-xs text-muted-foreground"
                     >
-                      Belum ada Guild aktif. Buat lewat !guild create &lt;TAG&gt;|&lt;Nama&gt;.
+                      Belum ada Guild aktif. Buat lewat {activePrefix}guild create
+                      &lt;TAG&gt;|&lt;Nama&gt;.
                     </TableCell>
                   </TableRow>
                 ) : (

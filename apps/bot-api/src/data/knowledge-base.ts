@@ -7,12 +7,12 @@ export interface ShopItem {
 }
 
 export const SHOP_ITEMS: ShopItem[] = [
-  { id: 'pickaxe', name: 'Iron Pickaxe', buyPrice: 500, sellPrice: 250, description: 'Meningkatkan hasil !mine +35%' },
-  { id: 'fishing_rod', name: 'Pro Fishing Rod', buyPrice: 450, sellPrice: 225, description: 'Meningkatkan hasil !fish +35%' },
-  { id: 'sword', name: 'Emerald Blade', buyPrice: 900, sellPrice: 450, description: 'Senjata untuk !hunt & !dungeon' },
-  { id: 'potion', name: 'Healing Potion', buyPrice: 150, sellPrice: 75, description: 'Memulihkan energi untuk !adventure' },
-  { id: 'coffee', name: 'Espresso Boost', buyPrice: 120, sellPrice: 60, description: 'Menambah semangat kerja !work' },
-  { id: 'lucky_charm', name: 'Lucky Charm', buyPrice: 1500, sellPrice: 750, description: 'Meningkatkan peluang menang !gacha' },
+  { id: 'pickaxe', name: 'Iron Pickaxe', buyPrice: 500, sellPrice: 250, description: 'Meningkatkan hasil {prefix}mine +35%' },
+  { id: 'fishing_rod', name: 'Pro Fishing Rod', buyPrice: 450, sellPrice: 225, description: 'Meningkatkan hasil {prefix}fish +35%' },
+  { id: 'sword', name: 'Emerald Blade', buyPrice: 900, sellPrice: 450, description: 'Senjata untuk {prefix}hunt & {prefix}dungeon' },
+  { id: 'potion', name: 'Healing Potion', buyPrice: 150, sellPrice: 75, description: 'Memulihkan energi untuk {prefix}adventure' },
+  { id: 'coffee', name: 'Espresso Boost', buyPrice: 120, sellPrice: 60, description: 'Menambah semangat kerja {prefix}work' },
+  { id: 'lucky_charm', name: 'Lucky Charm', buyPrice: 1500, sellPrice: 750, description: 'Meningkatkan peluang menang {prefix}gacha' },
   { id: 'diamond', name: 'Raw Diamond', buyPrice: 2500, sellPrice: 2000, description: 'Aset tambang langka bernilai tinggi' },
   { id: 'iron_ore', name: 'Iron Ore', buyPrice: 100, sellPrice: 80, description: 'Bijih besi hasil tambang' },
 ];
@@ -218,7 +218,7 @@ export const KHODAM_LIST = [
 
 export const ZODIAC_DATA: Record<string, string> = {
   aries: 'Energi tinggi dan siap mengeksekusi rencana besar hari ini.',
-  taurus: 'Stabil dan fokus pada keuangan; saat yang tepat menabung di !atm.',
+  taurus: 'Stabil dan fokus pada keuangan; saat yang tepat menabung di {prefix}atm.',
   gemini: 'Komunikasi lancar, ide kreatif mengalir deras.',
   cancer: 'Intuisi tajam; perhatikan orang terdekat.',
   leo: 'Karisma meningkat, cocok memimpin proyek tim.',

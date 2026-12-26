@@ -93,7 +93,7 @@ export function useToggleCommandMutation() {
       toast.error(err instanceof Error ? err.message : 'Failed to update command');
     },
     onSuccess: (updated) => {
-      toast.success(`!${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}`);
+      toast.success(`Command ${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}`);
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.commands });

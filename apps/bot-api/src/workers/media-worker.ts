@@ -5,6 +5,7 @@ import { Queue, Worker } from 'bullmq';
 import ffmpeg from 'fluent-ffmpeg';
 import type { Redis } from 'ioredis';
 import type { MessagingAdapter } from '../adapters/types.js';
+import { formatNumber, spyCard } from '../core/formatter.js';
 import {
   MAX_MEDIA_FILE_BYTES,
   isFfmpegAvailable,
@@ -27,6 +28,7 @@ export interface MediaJobData {
   senderName: string;
   jobKind: 'sticker' | 'maker' | 'qr' | 'barcode' | 'pdf' | 'audio';
   commandName: string;
+  prefix?: string;
   text: string;
   mediaId?: string;
   mediaBase64?: string;
@@ -65,7 +67,22 @@ export async function processMediaPipelineJob(
       const downloaded = await adapter.downloadMedia(data.mediaId);
       if (downloaded) {
         if (downloaded.buffer.byteLength > MAX_MEDIA_FILE_BYTES) {
-          await adapter.sendText(data.recipientPhone, '⚠️ Ukuran media melebihi batas 16MB.');
+          await adapter.sendText(
+            data.recipientPhone,
+            spyCard({
+              title: 'MEDIA TERLALU BESAR',
+              badge: `${data.prefix || '!'}${data.commandName}`,
+              sections: [
+                {
+                  lines: [
+                    `• Ukuran Media: *${formatNumber(Math.round(downloaded.buffer.byteLength / (1024 * 1024)))} MB*`,
+                    '• Batas Stiker Cloud API: *16 MB*',
+                  ],
+                },
+              ],
+              footer: 'Kirim gambar/video lebih ringkas lalu ulangi perintah.',
+            }),
+          );
           return;
         }
         mediaBase64 = downloaded.buffer.toString('base64');
@@ -84,15 +101,39 @@ export async function processMediaPipelineJob(
     return;
   }
 
+  const prefix = data.prefix || '!';
+
   if (data.jobKind === 'qr') {
     const png = await renderQrCodePng(data.text);
-    await adapter.sendImageBuffer(data.recipientPhone, png, 'image/png', `QR Code: ${data.text}`, 'qr.png');
+    await adapter.sendImageBuffer(
+      data.recipientPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'QR CODE GENERATOR',
+        badge: `${prefix}${data.commandName}`,
+        sections: [{ lines: [`• Konten: \`${data.text}\``] }],
+        footer: 'Pindai QR menggunakan kamera WhatsApp atau pemindai standar.',
+      }),
+      'qr.png',
+    );
     return;
   }
 
   if (data.jobKind === 'barcode') {
     const png = await renderBarcodePng(data.text);
-    await adapter.sendImageBuffer(data.recipientPhone, png, 'image/png', `Barcode Code128: ${data.text}`, 'barcode.png');
+    await adapter.sendImageBuffer(
+      data.recipientPhone,
+      png,
+      'image/png',
+      spyCard({
+        title: 'BARCODE CODE128',
+        badge: `${prefix}${data.commandName}`,
+        sections: [{ lines: [`• Nilai: \`${data.text}\``] }],
+        footer: 'Barcode siap dipakai untuk label atau inventaris.',
+      }),
+      'barcode.png',
+    );
     return;
   }
 
@@ -106,7 +147,19 @@ export async function processMediaPipelineJob(
       pdf,
       'application/pdf',
       'spy-document.pdf',
-      `📄 PDF siap (${pdf.byteLength} bytes)`,
+      spyCard({
+        title: 'DOKUMEN PDF SIAP',
+        badge: `${formatNumber(Math.round(pdf.byteLength / 1024))} KB`,
+        sections: [
+          {
+            lines: [
+              `• Judul: *${title.trim()}*`,
+              `• Ukuran: *${formatNumber(pdf.byteLength)} bytes*`,
+            ],
+          },
+        ],
+        footer: `Dibuat oleh ${data.senderName} via ${prefix}${data.commandName}.`,
+      }),
     );
     return;
   }
@@ -116,10 +169,19 @@ export async function processMediaPipelineJob(
     if (!hasFfmpeg) {
       await adapter.sendText(
         data.recipientPhone,
-        [
-          `🎛️ Preset Audio *!${data.commandName}* diterima oleh BullMQ Media Worker.`,
-          `⚠️ Binary *ffmpeg* tidak ditemukan pada host saat ini, sehingga konversi audio otomatis dilewati dengan aman (lihat README.md untuk instalasi FFmpeg).`,
-        ].join('\n'),
+        spyCard({
+          title: 'PRESET AUDIO DITERIMA',
+          badge: `${prefix}${data.commandName}`,
+          sections: [
+            {
+              lines: [
+                `Preset audio *${prefix}${data.commandName}* diterima BullMQ Media Worker.`,
+                '• Status Host: Binary *ffmpeg* belum terpasang di server ini.',
+              ],
+            },
+          ],
+          footer: 'Pasang FFmpeg pada host sesuai README.md untuk memproses file audio.',
+        }),
       );
       return;
     }
@@ -128,7 +190,22 @@ export async function processMediaPipelineJob(
       const downloaded = await adapter.downloadMedia(data.mediaId);
       if (downloaded) {
         if (downloaded.buffer.byteLength > MAX_MEDIA_FILE_BYTES) {
-          await adapter.sendText(data.recipientPhone, '⚠️ Berkas audio melebihi batas 16MB.');
+          await adapter.sendText(
+            data.recipientPhone,
+            spyCard({
+              title: 'BERKAS AUDIO TERLALU BESAR',
+              badge: `${prefix}${data.commandName}`,
+              sections: [
+                {
+                  lines: [
+                    `• Ukuran: *${formatNumber(Math.round(downloaded.buffer.byteLength / (1024 * 1024)))} MB*`,
+                    '• Batas Maksimal: *16 MB*',
+                  ],
+                },
+              ],
+              footer: 'Potong durasi audio sebelum menerapkan efek kembali.',
+            }),
+          );
           return;
         }
         await runWithTempDir(async (tmpDir) => {
@@ -147,7 +224,19 @@ export async function processMediaPipelineJob(
             outBuf,
             'audio/mpeg',
             `spy-${data.commandName}.mp3`,
-            `🎧 Efek *!${data.commandName}* selesai diproses FFmpeg.`,
+            spyCard({
+              title: 'EFEK AUDIO SELESAI',
+              badge: `${prefix}${data.commandName}`,
+              sections: [
+                {
+                  lines: [
+                    `• Filter FFmpeg: *${data.commandName.toUpperCase()}*`,
+                    `• Ukuran Hasil: *${formatNumber(Math.round(outBuf.byteLength / 1024))} KB*`,
+                  ],
+                },
+              ],
+              footer: `Diproses oleh BullMQ + FFmpeg Pipeline.`,
+            }),
           );
         });
         return;
@@ -156,7 +245,20 @@ export async function processMediaPipelineJob(
 
     await adapter.sendText(
       data.recipientPhone,
-      `🎛️ Pipeline FFmpeg *!${data.commandName}* siap digunakan! Kirim/reply pesan audio bersama perintah *!${data.commandName}* (batas 16MB).`,
+      spyCard({
+        title: 'PIPELINE AUDIO SIAP',
+        badge: `${prefix}${data.commandName}`,
+        sections: [
+          {
+            lines: [
+              `Pipeline FFmpeg untuk efek *${prefix}${data.commandName}* siap digunakan.`,
+              `• Cara Pakai: Kirim/reply pesan audio sambil ketik \`${prefix}${data.commandName}\``,
+              '• Batas File: *16 MB*',
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}menu media untuk daftar preset audio lainnya.`,
+      }),
     );
     return;
   }
@@ -166,7 +268,12 @@ export async function processMediaPipelineJob(
     data.recipientPhone,
     png,
     'image/png',
-    `Hasil *!${data.commandName}*`,
+    spyCard({
+      title: 'MAKER STUDIO',
+      badge: `${prefix}${data.commandName}`,
+      sections: [{ lines: [`• Kreator: *${data.senderName}*`, `• Format: *PNG HD*`] }],
+      footer: `Dibuat otomatis melalui ${prefix}${data.commandName}.`,
+    }),
     `${data.commandName}.png`,
   );
 }

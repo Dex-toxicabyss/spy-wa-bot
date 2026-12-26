@@ -1,6 +1,7 @@
 import { Queue, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { getVipMultiplier } from '../commands/user/rpg-vip-handler.js';
+import { spyCard } from '../core/formatter.js';
 import type { BotStore } from '../store/types.js';
 
 const AUTOFARM_INTERVAL_MS = 2 * 60 * 60 * 1000;
@@ -54,7 +55,7 @@ export class AutoFarmService {
     });
   }
 
-  async setEnabled(phone: string, enabled: boolean): Promise<string> {
+  async setEnabled(phone: string, enabled: boolean, prefix = '!'): Promise<string> {
     const jobKey = `autofarm:${phone}`;
     if (this.queue) {
       if (enabled) {
@@ -72,8 +73,33 @@ export class AutoFarmService {
         await this.queue.removeRepeatable(jobKey, { every: AUTOFARM_INTERVAL_MS }).catch(() => {});
       }
       return enabled
-        ? '🤖 *AutoFarm 2 Jam DIAKTIFKAN* via BullMQ repeatable scheduler! Kamu otomatis mendapat panen Points + EXP + Iron Ore setiap 2 jam.'
-        : '🛑 *AutoFarm* dinonaktifkan dari antrean BullMQ.';
+        ? spyCard({
+            title: 'AUTOFARM DIAKTIFKAN',
+            badge: 'ULTIMATE',
+            sections: [
+              {
+                lines: [
+                  '• Scheduler: *BullMQ Repeatable Queue*',
+                  '• Siklus Panen: Setiap *2 jam*',
+                  '• Hasil Panen: *Points + EXP + Iron Ore*',
+                ],
+              },
+            ],
+            footer: `Ketik ${prefix}autofarm off untuk menghentikan penjadwalan.`,
+          })
+        : spyCard({
+            title: 'AUTOFARM DINONAKTIFKAN',
+            badge: 'ULTIMATE',
+            sections: [
+              {
+                lines: [
+                  '• Scheduler: *Dihentikan* dari antrean BullMQ',
+                  '• Status Akun: Tidak ada panen otomatis aktif',
+                ],
+              },
+            ],
+            footer: `Ketik ${prefix}autofarm on untuk mengaktifkan kembali.`,
+          });
     }
 
     const existing = this.timers.get(phone);
@@ -88,9 +114,31 @@ export class AutoFarmService {
       }, AUTOFARM_INTERVAL_MS);
       timer.unref();
       this.timers.set(phone, timer);
-      return '🤖 *AutoFarm 2 Jam DIAKTIFKAN* (timer scheduler)! Kamu otomatis memanen Points + EXP setiap 2 jam.';
+      return spyCard({
+        title: 'AUTOFARM DIAKTIFKAN',
+        badge: 'ULTIMATE',
+        sections: [
+          {
+            lines: [
+              '• Scheduler: *Timer In-Process*',
+              '• Siklus Panen: Setiap *2 jam*',
+              '• Hasil Panen: *Points + EXP + Iron Ore*',
+            ],
+          },
+        ],
+        footer: `Ketik ${prefix}autofarm off untuk menonaktifkan.`,
+      });
     }
-    return '🛑 *AutoFarm* dinonaktifkan.';
+    return spyCard({
+      title: 'AUTOFARM DINONAKTIFKAN',
+      badge: 'ULTIMATE',
+      sections: [
+        {
+          lines: ['• Scheduler AutoFarm lokal telah dihentikan sepenuhnya.'],
+        },
+      ],
+      footer: `Ketik ${prefix}autofarm on kapan saja untuk memulai ulang.`,
+    });
   }
 
   async close(): Promise<void> {

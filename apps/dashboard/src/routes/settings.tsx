@@ -178,8 +178,8 @@ function SettingsContent() {
                 {[
                   {
                     field: 'cloudApiOnlyMenu' as const,
-                    title: 'Filter !menu to Cloud API Commands Only',
-                    desc: 'Hide Baileys-only GROUP/status commands from the rendered !menu box',
+                    title: 'Filter Menu to Cloud API Commands Only',
+                    desc: 'Hide Baileys-only GROUP/status commands from the rendered menu box',
                   },
                   {
                     field: 'autoReadMessages' as const,

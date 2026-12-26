@@ -16,6 +16,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/package.json
 COPY apps/bot-api/package.json apps/bot-api/package.json
 COPY apps/dashboard/package.json apps/dashboard/package.json
+COPY patches patches
 
 RUN pnpm install --frozen-lockfile
 
