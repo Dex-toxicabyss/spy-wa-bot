@@ -2427,8 +2427,8 @@ export class BaileysAdapter implements MessagingAdapter {
       }
     }
 
-    if (!msg.key.fromMe && unwrapped?.stickerMessage && rootState) {
-      const stickerKey = stickerReplyKey(rawMsgContent);
+    if (unwrapped?.stickerMessage && rootState) {
+      const stickerKey = stickerReplyKey(rawMsgContent, mediaBuffer);
       const reply = (stickerKey && rootState.stickerReplies[stickerKey]) || rootState.stickerReplies['*'];
       if (reply) {
         const sent = await sock.sendMessage(remoteJid, { text: reply });

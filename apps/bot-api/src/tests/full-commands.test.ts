@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import type { WASocket } from 'baileys';
 import { WAMessageStubType } from 'baileys';
 import processMessage from 'baileys/lib/Utils/process-message.js';
@@ -197,6 +198,31 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(sendMessage.mock.calls.some((call) => call[1]?.text === 'Balasan umum')).toBe(true);
     await ownerCommand('!delstickerrespon 1');
     expect(Object.keys((await automation.getState('main')).stickerReplies)).toEqual(['*']);
+  });
+  it('recognizes a replied sticker when WhatsApp omits its hash from the quote', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const stickerBytes = Buffer.from('test-sticker-payload');
+    const hash = createHash('sha256').update(stickerBytes).digest();
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'],
+      mediaDownloader: async () => stickerBytes, onMessage: async () => {} });
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: '6281234567890@s.whatsapp.net', messageText: '!addstickerrespon yes i will',
+      adapterOverride: adapter, baileysSocket: socket, mediaBase64: stickerBytes.toString('base64'),
+      rawMessage: { key: { remoteJid: '6281234567890@s.whatsapp.net' },
+        message: { extendedTextMessage: { text: '!addstickerrespon yes i will', contextInfo: {
+          quotedMessage: { stickerMessage: { mimetype: 'image/webp' } },
+        } } } },
+    });
+    const internal = adapter as unknown as { handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void> };
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: '6285711223344@s.whatsapp.net',
+      id: 'manual-own-sticker', fromMe: true }, message: { stickerMessage: {
+        fileSha256: hash, mimetype: 'image/webp',
+      } } }, 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[1]?.text === 'yes i will')).toBe(true);
   });
   it('counts anti-spam only after 10 consecutive messages and resets on another sender or a long gap', () => {
     const automation = new BaileysAutomationService(null);

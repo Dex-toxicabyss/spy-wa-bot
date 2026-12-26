@@ -94,8 +94,17 @@ export async function handleBaileysOwnerAction(ctx: CommandExecutionContext): Pr
 
   if (name === 'addstickerrespon' || name === 'delstickerrespon' || name === 'liststickerrespon') {
     const rules = rootState.stickerReplies;
-    const quoted = unwrapWaMessageContent(ctx.rawMessage?.message)?.extendedTextMessage?.contextInfo?.quotedMessage;
-    const quotedKey = stickerReplyKey(quoted);
+    const quotedContext = unwrapWaMessageContent(ctx.rawMessage?.message)?.extendedTextMessage?.contextInfo;
+    const quoted = quotedContext?.quotedMessage;
+    const cachedSticker = quotedContext?.stanzaId
+      ? automation.getCachedMessage(ns, targetJid, quotedContext.stanzaId)
+      : null;
+    const quotedMedia = ctx.mediaBase64 ?? cachedSticker?.mediaBufferB64;
+    const quotedKey = stickerReplyKey(quoted) ??
+      (unwrapWaMessageContent(quoted)?.stickerMessage
+        ? stickerReplyKey(cachedSticker?.rawMessage?.message) : null) ??
+      (unwrapWaMessageContent(quoted)?.stickerMessage && quotedMedia
+        ? stickerReplyKey(quoted, Buffer.from(quotedMedia, 'base64')) : null);
     const orderedKeys = Object.keys(rules).filter((key) => key !== '*');
     let msg: string;
     if (name === 'liststickerrespon') {
@@ -109,7 +118,9 @@ export async function handleBaileysOwnerAction(ctx: CommandExecutionContext): Pr
       const reply = (wildcard ? rawArgs.replace(/^all\s*\|/i, '') : rawArgs).trim();
       const key = wildcard ? '*' : quotedKey;
       if (!key || !reply) {
-        msg = `Balas sticker dengan ${prefix}addstickerrespon <teks>, atau ${prefix}addstickerrespon all|<teks> untuk semua sticker.`;
+        msg = unwrapWaMessageContent(quoted)?.stickerMessage && !quotedKey
+          ? 'Sticker yang di-reply belum bisa dibaca oleh bot. Kirim ulang sticker tersebut, lalu reply lagi saat medianya sudah termuat.'
+          : `Balas sticker dengan ${prefix}addstickerrespon <teks>, atau ${prefix}addstickerrespon all|<teks> untuk semua sticker.`;
       } else {
         rules[key] = reply;
         await automation.persistState(ns);
