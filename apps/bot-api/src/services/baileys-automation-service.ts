@@ -130,7 +130,6 @@ export interface GlobalBotSettingsState {
   anticall: boolean;
   anticallNumbers: Record<string, boolean>;
   globalGroupFlags: Partial<Record<GroupBooleanFlagKey, boolean>>;
-  privateGroupReplies: boolean;
   stickerReplies: Record<string, string>;
   readsw: boolean;
   antideletepc: boolean;
@@ -237,7 +236,6 @@ function createDefaultState(): GlobalBotSettingsState {
     anticall: false,
     anticallNumbers: {},
     globalGroupFlags: {},
-    privateGroupReplies: true,
     stickerReplies: {},
     readsw: false,
     antideletepc: false,

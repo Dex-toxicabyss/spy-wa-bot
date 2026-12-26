@@ -1,6 +1,6 @@
 import type { WAMessage, WASocket } from 'baileys';
 import type { LogExecutionStatus, MessageLogDto, MetaWebhookPayload } from '@spy/shared';
-import { AdapterCapabilityError, type AdapterSendResult, type MessagingAdapter } from '../adapters/types.js';
+import { AdapterCapabilityError, type MessagingAdapter } from '../adapters/types.js';
 import type { CommandExecutionContext } from '../commands/context.js';
 import {
   formatNumber,
@@ -85,52 +85,27 @@ function wrapReplyTargetAdapter(
   base: MessagingAdapter,
   senderPhone: string,
   replyJid?: string,
-  privateGroupReplies = false,
-  ownerNumbers: string[] = [],
   ownerLabel?: string,
-  senderName?: string,
 ): MessagingAdapter {
   if ((!replyJid || replyJid === senderPhone) && !ownerLabel) return base;
   const mapTarget = (to: string) => (to === senderPhone ? replyJid ?? to : to);
-  const isPrivateReply = (to: string) => privateGroupReplies && Boolean(replyJid?.endsWith('@g.us')) &&
-    (to === senderPhone || to === replyJid);
-  const ownerContext = `Balasan bot untuk ${senderName ?? senderPhone} (${senderPhone}) di ${replyJid}:`;
-  const deliver = async (to: string, send: (target: string) => Promise<AdapterSendResult>) => {
-    if (!isPrivateReply(to)) return send(mapTarget(to));
-    const result = await send(senderPhone);
-    for (const owner of new Set(ownerNumbers.filter((phone) => phone !== senderPhone))) {
-      await base.sendText(owner, `${ownerContext}\n[Media]`).catch(() => undefined);
-      await send(owner).catch(() => undefined);
-    }
-    return result;
-  };
   return {
     channel: base.channel,
     supportsCloudApi: base.supportsCloudApi,
     sendText: (to, body, replyToMessageId) => {
       const addressed = ownerLabel && (to === senderPhone || to === replyJid)
         ? `${ownerLabel}\n${body}` : body;
-      if (isPrivateReply(to)) {
-        return (async () => {
-          const result = await base.sendText(senderPhone, addressed);
-          for (const owner of new Set(ownerNumbers.filter((phone) => phone !== senderPhone))) {
-            await base.sendText(owner, `${ownerContext}\n${addressed}`).catch(() => undefined);
-          }
-          return result;
-        })();
-      }
-      return deliver(to, (target) =>
-        base.sendText(target, addressed, target === replyJid ? replyToMessageId : undefined));
+      return base.sendText(mapTarget(to), addressed, replyToMessageId);
     },
-    sendImageByUrl: (to, imageUrl, caption) => deliver(to, (target) => base.sendImageByUrl(target, imageUrl, caption)),
+    sendImageByUrl: (to, imageUrl, caption) => base.sendImageByUrl(mapTarget(to), imageUrl, caption),
     uploadMedia: (buffer, mimeType, filename) => base.uploadMedia(buffer, mimeType, filename),
-    sendSticker: (to, mediaIdOrUrl, isUrl) => deliver(to, (target) => base.sendSticker(target, mediaIdOrUrl, isUrl)),
+    sendSticker: (to, mediaIdOrUrl, isUrl) => base.sendSticker(mapTarget(to), mediaIdOrUrl, isUrl),
     sendImageBuffer: (to, buffer, mimeType, caption, filename) =>
-      deliver(to, (target) => base.sendImageBuffer(target, buffer, mimeType, caption, filename)),
+      base.sendImageBuffer(mapTarget(to), buffer, mimeType, caption, filename),
     sendStickerBuffer: (to, webpBuffer, filename) =>
-      deliver(to, (target) => base.sendStickerBuffer(target, webpBuffer, filename)),
+      base.sendStickerBuffer(mapTarget(to), webpBuffer, filename),
     sendDocumentBuffer: (to, buffer, mimeType, filename, caption) =>
-      deliver(to, (target) => base.sendDocumentBuffer(target, buffer, mimeType, filename, caption)),
+      base.sendDocumentBuffer(mapTarget(to), buffer, mimeType, filename, caption),
     downloadMedia: base.downloadMedia ? (id) => base.downloadMedia!(id) : undefined,
     markAsRead: (id, remoteJid, participant) =>
       base.markAsRead(id, remoteJid ?? replyJid, participant),
@@ -233,8 +208,7 @@ export class CommandDispatcher {
     const automation = this.getAutomation();
     const rootState = await automation.getState(ns);
     const adapter = wrapReplyTargetAdapter(rawAdapter, input.senderPhone, input.replyJid,
-      rootState.privateGroupReplies, ownerNumbers,
-      isOwner ? '👑 Owner KING YU RUI ZHEN' : undefined, user.pushName);
+      isOwner ? '👑 Owner KING YU RUI ZHEN' : undefined);
     const grpState = isGroup && input.replyJid ? await automation.getGroupState(ns, input.replyJid) : null;
     if (grpState?.groupPremium && !user.premium) {
       user = { ...user, premium: true };

@@ -1894,22 +1894,12 @@ export class BaileysAdapter implements MessagingAdapter {
   }
 
   private async sendTriggeredReply(
-    sock: WASocket, chatJid: string, senderPhone: string, senderName: string,
-    reply: string, privateGroupReplies: boolean,
+    sock: WASocket, chatJid: string, senderPhone: string, reply: string,
   ): Promise<void> {
-    const privateGroup = chatJid.endsWith('@g.us') && privateGroupReplies;
     const namedReply = this.isBotOwner(senderPhone)
       ? `👑 Owner KING YU RUI ZHEN\n${reply}` : reply;
-    const sent = await sock.sendMessage(privateGroup ? this.toJid(senderPhone) : chatJid, { text: namedReply });
+    const sent = await sock.sendMessage(chatJid, { text: namedReply });
     this.trackSentId(sent?.key.id);
-    if (!privateGroup) return;
-    for (const owner of new Set(this.ownerNumbers?.() ?? [])) {
-      if (owner.replace(/\D/g, '') === senderPhone) continue;
-      const ownerCopy = await sock.sendMessage(this.toJid(owner), {
-        text: `Balasan bot untuk ${senderName} (${senderPhone}) di ${chatJid}:\n${reply}`,
-      }).catch(() => undefined);
-      this.trackSentId(ownerCopy?.key.id);
-    }
   }
 
   private async handleUpsertMessage(
@@ -2440,8 +2430,7 @@ export class BaileysAdapter implements MessagingAdapter {
       // Check group exact auto-respon !list items
       const exactKey = textBody.trim().toLowerCase();
       if (exactKey && grp.listRespon[exactKey]) {
-        await this.sendTriggeredReply(sock, remoteJid, senderPhone, senderName,
-          grp.listRespon[exactKey]!, rootState?.privateGroupReplies ?? true);
+        await this.sendTriggeredReply(sock, remoteJid, senderPhone, grp.listRespon[exactKey]!);
         return;
       }
     }
@@ -2450,8 +2439,7 @@ export class BaileysAdapter implements MessagingAdapter {
       const stickerKey = stickerReplyKey(rawMsgContent, mediaBuffer);
       const reply = (stickerKey && rootState.stickerReplies[stickerKey]) || rootState.stickerReplies['*'];
       if (reply) {
-        await this.sendTriggeredReply(sock, remoteJid, senderPhone, senderName,
-          reply, rootState.privateGroupReplies);
+        await this.sendTriggeredReply(sock, remoteJid, senderPhone, reply);
         return;
       }
     }

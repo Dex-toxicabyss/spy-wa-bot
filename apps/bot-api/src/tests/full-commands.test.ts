@@ -223,8 +223,14 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
         fileSha256: hash, mimetype: 'image/webp',
       } } }, 'notify');
     expect(sendMessage.mock.calls.some((call) => call[1]?.text === '👑 Owner KING YU RUI ZHEN\nyes i will')).toBe(true);
+    sendMessage.mockClear();
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: '120363000111@g.us',
+      participant: '6285711223344@s.whatsapp.net', id: 'member-sticker', fromMe: false },
+    message: { stickerMessage: { fileSha256: hash, mimetype: 'image/webp' } } }, 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[0] === '120363000111@g.us' &&
+      call[1]?.text === 'yes i will')).toBe(true);
   });
-  it('sends a group member command reply only to that member and the owner', async () => {
+  it('keeps group command replies in the group and addresses the owner by name', async () => {
     const { store, dispatcher, automation } = buildTestHarness();
     await store.initialize([...COMMAND_CATALOG]);
     const { socket, sendMessage } = createMockSocket();
@@ -235,22 +241,14 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     await dispatcher.dispatchMessage({ senderPhone: '6285711223344', senderName: 'Member',
       replyJid: group, messageText: '!menu', adapterOverride: adapter, baileysSocket: socket });
     const recipients = sendMessage.mock.calls.map((call) => call[0]);
-    expect(recipients).toContain('6285711223344@s.whatsapp.net');
-    expect(recipients).toContain('6281234567890@s.whatsapp.net');
-    expect(recipients).not.toContain(group);
-    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
-      String(call[1]?.text).includes('Member (6285711223344)'))).toBe(true);
+    expect(recipients).toContain(group);
+    expect(recipients).not.toContain('6285711223344@s.whatsapp.net');
+    expect(recipients).not.toContain('6281234567890@s.whatsapp.net');
     sendMessage.mockClear();
     await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
-      replyJid: '6281234567890@s.whatsapp.net', messageText: '!privatereply off',
-      adapterOverride: adapter, baileysSocket: socket });
-    expect((await automation.getState('main')).privateGroupReplies).toBe(false);
-    expect(sendMessage.mock.calls.some((call) =>
-      String(call[1]?.text).startsWith('👑 Owner KING YU RUI ZHEN'))).toBe(true);
-    sendMessage.mockClear();
-    await dispatcher.dispatchMessage({ senderPhone: '6285711223355', senderName: 'Member 2',
       replyJid: group, messageText: '!menu', adapterOverride: adapter, baileysSocket: socket });
-    expect(sendMessage.mock.calls.some((call) => call[0] === group)).toBe(true);
+    expect(sendMessage.mock.calls.some((call) => call[0] === group &&
+      String(call[1]?.text).startsWith('👑 Owner KING YU RUI ZHEN'))).toBe(true);
   });
   it('counts anti-spam only after 10 consecutive messages and resets on another sender or a long gap', () => {
     const automation = new BaileysAutomationService(null);
@@ -444,7 +442,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(grp.transactions.length).toBe(2);
 
     const sentVcf = sendMessage.mock.calls.some(
-      (c) => c[0] === `${owner}@s.whatsapp.net` && c[1]?.mimetype === 'text/vcard',
+      (c) => c[0] === gid && c[1]?.mimetype === 'text/vcard',
     );
     expect(sentVcf).toBe(true);
   });

@@ -558,7 +558,6 @@ const OWNER_CLOUD_COMMANDS = makeCloud('OWNER', [
 ]);
 
 const OWNER_BAILEYS_COMMANDS = makeBaileys('OWNER', [
-  { name: 'privatereply', description: 'Kirim balasan command grup ke pemakai dan owner lewat chat pribadi.', usage: '{prefix}privatereply <on|off>', accessLevel: 'owner', cooldown: 0, reason: 'Pengiriman privat dari grup membutuhkan Baileys.' },
   { name: 'addstickerrespon', description: 'Atur balasan teks untuk sticker tertentu atau semua sticker.', usage: '{prefix}addstickerrespon <teks>|all|<teks>', accessLevel: 'owner', cooldown: 0, reason: 'Identitas sticker masuk membutuhkan Baileys.' },
   { name: 'delstickerrespon', description: 'Hapus aturan balasan sticker.', usage: '{prefix}delstickerrespon <nomor|all> atau balas sticker', accessLevel: 'owner', cooldown: 0, reason: 'Identitas sticker membutuhkan Baileys.' },
   { name: 'liststickerrespon', description: 'Daftar aturan balasan sticker.', accessLevel: 'owner', cooldown: 0, reason: 'Aturan sticker membutuhkan Baileys.' },
