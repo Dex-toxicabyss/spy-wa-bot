@@ -2426,4 +2426,61 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(retryRes.provider).toBe('baileys');
     expect(failFirstRetryableSend).toBe(false);
   });
+
+  it('notifies AFK users mentioned with a LID after resolving their phone number', async () => {
+    const { automation } = buildTestHarness();
+    const gid = '120363777111@g.us';
+    const afkLid = '777888999@lid';
+    const afkPn = '628777888999@s.whatsapp.net';
+    const state = await automation.getState('main');
+    state.afkUsers['628777888999'] = { reason: 'Istirahat', since: Date.now() - 60_000 };
+
+    const sendMessage = vi.fn(async () => ({ key: { id: 'afk_reply_1' } }));
+    const getPNForLID = vi.fn(async () => afkPn);
+    const socket = {
+      user: { id: '6281234567890:1@s.whatsapp.net' },
+      sendMessage,
+      signalRepository: { lidMapping: { getPNForLID } },
+      groupMetadata: vi.fn(async () => ({ id: gid, subject: 'Grup AFK', participants: [] })),
+    } as unknown as WASocket;
+    const adapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth',
+      adapterMode: 'baileys',
+      namespace: 'main',
+      automation,
+      ownerNumbers: () => ['6281234567890'],
+      onMessage: vi.fn(async () => {}),
+    });
+    const internal = adapter as unknown as {
+      handleUpsertMessage: (sock: WASocket, msg: Record<string, unknown>, type: string) => Promise<void>;
+    };
+
+    await internal.handleUpsertMessage(
+      socket,
+      {
+        key: {
+          remoteJid: gid,
+          id: 'mention_afk_1',
+          fromMe: false,
+          participant: '628111222333@s.whatsapp.net',
+        },
+        message: {
+          extendedTextMessage: {
+            text: 'Lagi di mana?',
+            contextInfo: { mentionedJid: [afkLid] },
+          },
+        },
+      },
+      'notify',
+    );
+
+    expect(getPNForLID).toHaveBeenCalledWith(afkLid);
+    expect(sendMessage).toHaveBeenCalledWith(
+      gid,
+      expect.objectContaining({
+        text: expect.stringContaining('@628777888999 sedang AFK'),
+        mentions: [afkLid],
+      }),
+    );
+  });
 });

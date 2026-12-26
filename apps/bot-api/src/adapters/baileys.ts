@@ -2364,7 +2364,10 @@ export class BaileysAdapter implements MessagingAdapter {
       }
       if (ctxInfo?.mentionedJid?.length && rootState) {
         for (const mJid of ctxInfo.mentionedJid) {
-          const mPhone = this.extractPhone(mJid);
+          if (isLidJid(mJid)) {
+            await this.resolveLidViaSignal(sock, mJid);
+          }
+          const mPhone = this.pickDisplayPhone(mJid);
           const afk = rootState.afkUsers[mPhone];
           if (afk && mPhone !== senderPhone) {
             const mins = Math.max(1, Math.round((Date.now() - afk.since) / 60_000));
