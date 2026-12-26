@@ -223,6 +223,13 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
         fileSha256: hash, mimetype: 'image/webp',
       } } }, 'notify');
     expect(sendMessage.mock.calls.some((call) => call[1]?.text === '👑 Owner KING YU RUI ZHEN\nyes i will')).toBe(true);
+    sendMessage.mockClear();
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: '120363000111@g.us',
+      id: 'manual-own-sticker-group', fromMe: true }, message: { stickerMessage: {
+        fileSha256: hash, mimetype: 'image/webp',
+      } } }, 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[0] === '120363000111@g.us' &&
+      call[1]?.text === '👑 Owner KING YU RUI ZHEN\nyes i will')).toBe(true);
   });
   it('sends a group member command reply only to that member and the owner', async () => {
     const { store, dispatcher, automation } = buildTestHarness();
@@ -240,6 +247,11 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(recipients).not.toContain(group);
     expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
       String(call[1]?.text).includes('Member (6285711223344)'))).toBe(true);
+    sendMessage.mockClear();
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: group, messageText: '!menu', adapterOverride: adapter, baileysSocket: socket });
+    expect(sendMessage.mock.calls.some((call) => call[0] === group &&
+      String(call[1]?.text).startsWith('👑 Owner KING YU RUI ZHEN'))).toBe(true);
     sendMessage.mockClear();
     await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
       replyJid: '6281234567890@s.whatsapp.net', messageText: '!privatereply off',
@@ -444,7 +456,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(grp.transactions.length).toBe(2);
 
     const sentVcf = sendMessage.mock.calls.some(
-      (c) => c[0] === `${owner}@s.whatsapp.net` && c[1]?.mimetype === 'text/vcard',
+      (c) => c[0] === gid && c[1]?.mimetype === 'text/vcard',
     );
     expect(sentVcf).toBe(true);
   });
