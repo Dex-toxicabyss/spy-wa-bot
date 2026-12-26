@@ -29,6 +29,7 @@ import type {
 import { formatWibTime, spyCard } from '../core/formatter.js';
 import { detectVirtexPayload } from '../utils/virtex-detector.js';
 import { containsExternalLink } from '../utils/link-detector.js';
+import { stickerReplyKey } from '../utils/sticker-reply.js';
 import {
   downloadWaMediaBuffer,
   hasViewOnceWrapper,
@@ -2421,6 +2422,16 @@ export class BaileysAdapter implements MessagingAdapter {
       const exactKey = textBody.trim().toLowerCase();
       if (exactKey && grp.listRespon[exactKey]) {
         const sent = await sock.sendMessage(remoteJid, { text: grp.listRespon[exactKey]! });
+        this.trackSentId(sent?.key.id);
+        return;
+      }
+    }
+
+    if (!msg.key.fromMe && unwrapped?.stickerMessage && rootState) {
+      const stickerKey = stickerReplyKey(rawMsgContent);
+      const reply = (stickerKey && rootState.stickerReplies[stickerKey]) || rootState.stickerReplies['*'];
+      if (reply) {
+        const sent = await sock.sendMessage(remoteJid, { text: reply });
         this.trackSentId(sent?.key.id);
         return;
       }

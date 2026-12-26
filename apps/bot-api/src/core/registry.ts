@@ -558,6 +558,9 @@ const OWNER_CLOUD_COMMANDS = makeCloud('OWNER', [
 ]);
 
 const OWNER_BAILEYS_COMMANDS = makeBaileys('OWNER', [
+  { name: 'addstickerrespon', description: 'Atur balasan teks untuk sticker tertentu atau semua sticker.', usage: '{prefix}addstickerrespon <teks>|all|<teks>', accessLevel: 'owner', cooldown: 0, reason: 'Identitas sticker masuk membutuhkan Baileys.' },
+  { name: 'delstickerrespon', description: 'Hapus aturan balasan sticker.', usage: '{prefix}delstickerrespon <nomor|all> atau balas sticker', accessLevel: 'owner', cooldown: 0, reason: 'Identitas sticker membutuhkan Baileys.' },
+  { name: 'liststickerrespon', description: 'Daftar aturan balasan sticker.', accessLevel: 'owner', cooldown: 0, reason: 'Aturan sticker membutuhkan Baileys.' },
   { name: 'bcgc', description: 'Broadcast ke seluruh grup yang diikuti bot.', aliases: ['bcgroup', 'bcgrup', 'broadcastgroup'], banRisk: 'high', usage: '{prefix}bcgc <pesan>', accessLevel: 'owner', reason: 'Mengambil daftar grup aktif (groupFetchAllParticipating) hanya ada di Baileys.' },
   { name: 'autoread', description: 'Baca otomatis seluruh chat masuk via socket Baileys.', usage: '{prefix}autoread <on|off>', accessLevel: 'owner', reason: 'Konfigurasi socket read-receipt di grup/status membutuhkan Baileys.' },
   { name: 'autotyping', description: 'Kirim indikator mengetik otomatis di setiap chat.', usage: '{prefix}autotyping <on|off>', accessLevel: 'owner', reason: 'Presence update (composing) tidak disediakan oleh Meta Cloud API v21.0.' },

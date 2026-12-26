@@ -10,6 +10,8 @@ import {
 } from '../../core/formatter.js';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
 import { normalizeAutoResponPhone } from '../../store/auto-respon-key.js';
+import { stickerReplyKey } from '../../utils/sticker-reply.js';
+import { unwrapWaMessageContent } from '../../utils/wa-media.js';
 import type { CommandExecutionContext } from '../context.js';
 
 const OWNER_BOOL_TOGGLES: Record<
@@ -86,6 +88,45 @@ export async function handleBaileysOwnerAction(ctx: CommandExecutionContext): Pr
       ],
       footer: 'Tautkan perangkat melalui QR atau Pairing Code di Dashboard terlebih dahulu.',
     });
+    await adapter.sendText(targetJid, msg);
+    return msg;
+  }
+
+  if (name === 'addstickerrespon' || name === 'delstickerrespon' || name === 'liststickerrespon') {
+    const rules = rootState.stickerReplies;
+    const quoted = unwrapWaMessageContent(ctx.rawMessage?.message)?.extendedTextMessage?.contextInfo?.quotedMessage;
+    const quotedKey = stickerReplyKey(quoted);
+    const orderedKeys = Object.keys(rules).filter((key) => key !== '*');
+    let msg: string;
+    if (name === 'liststickerrespon') {
+      msg = `Auto-reply sticker (${Object.keys(rules).length} aturan):\n` +
+        [rules['*'] ? `Semua sticker: ${rules['*']}` : null,
+          ...orderedKeys.map((key, index) => `${index + 1}. ${key.slice(0, 12)}… → ${rules[key]}`)]
+          .filter(Boolean).join('\n');
+      if (!Object.keys(rules).length) msg += '(kosong)';
+    } else if (name === 'addstickerrespon') {
+      const wildcard = /^all\s*\|/i.test(rawArgs);
+      const reply = (wildcard ? rawArgs.replace(/^all\s*\|/i, '') : rawArgs).trim();
+      const key = wildcard ? '*' : quotedKey;
+      if (!key || !reply) {
+        msg = `Balas sticker dengan ${prefix}addstickerrespon <teks>, atau ${prefix}addstickerrespon all|<teks> untuk semua sticker.`;
+      } else {
+        rules[key] = reply;
+        await automation.persistState(ns);
+        msg = `Auto-reply ${wildcard ? 'semua sticker' : 'sticker ini'} disimpan: ${reply}`;
+      }
+    } else {
+      const index = Number(rawArgs.trim());
+      const key = rawArgs.trim().toLowerCase() === 'all' ? '*' : quotedKey ??
+        (Number.isInteger(index) && index > 0 ? orderedKeys[index - 1] : undefined);
+      if (!key || !(key in rules)) {
+        msg = `Balas sticker dengan ${prefix}delstickerrespon, pakai nomor dari ${prefix}liststickerrespon, atau ${prefix}delstickerrespon all.`;
+      } else {
+        delete rules[key];
+        await automation.persistState(ns);
+        msg = 'Aturan auto-reply sticker dihapus.';
+      }
+    }
     await adapter.sendText(targetJid, msg);
     return msg;
   }

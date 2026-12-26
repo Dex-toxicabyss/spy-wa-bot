@@ -168,6 +168,36 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     await send('!anticall 085711223344 default');
     expect((await automation.getState('main')).anticallNumbers['6285711223344']).toBeUndefined();
   });
+  it('replies to one sticker and falls back to the all-sticker rule', async () => {
+    const { store, dispatcher, automation } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, sendMessage } = createMockSocket();
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'],
+      mediaDownloader: async () => undefined, onMessage: async () => {} });
+    Object.assign(adapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    const ownerCommand = async (messageText: string, quotedHash?: string) => dispatcher.dispatchMessage({
+      senderPhone: '6281234567890', senderName: 'Owner', replyJid: '6281234567890@s.whatsapp.net',
+      messageText, adapterOverride: adapter, baileysSocket: socket,
+      rawMessage: quotedHash ? { key: { remoteJid: '6281234567890@s.whatsapp.net' },
+        message: { extendedTextMessage: { text: messageText, contextInfo: { quotedMessage: {
+          stickerMessage: { fileSha256: Buffer.from(quotedHash) },
+        } } } } } : undefined,
+    });
+    await ownerCommand('!addstickerrespon all|Balasan umum');
+    await ownerCommand('!addstickerrespon Balasan khusus', 'sticker-a');
+    expect(Object.keys((await automation.getState('main')).stickerReplies)).toHaveLength(2);
+    const internal = adapter as unknown as { handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void> };
+    for (const [id, hash] of [['sticker-one', 'sticker-a'], ['sticker-two', 'sticker-b']] as const) {
+      await internal.handleUpsertMessage(socket, { key: { remoteJid: '6285711223344@s.whatsapp.net',
+        id, fromMe: false }, message: { stickerMessage: { fileSha256: Buffer.from(hash),
+          mimetype: 'image/webp' } } }, 'notify');
+    }
+    expect(sendMessage.mock.calls.some((call) => call[1]?.text === 'Balasan khusus')).toBe(true);
+    expect(sendMessage.mock.calls.some((call) => call[1]?.text === 'Balasan umum')).toBe(true);
+    await ownerCommand('!delstickerrespon 1');
+    expect(Object.keys((await automation.getState('main')).stickerReplies)).toEqual(['*']);
+  });
   it('counts anti-spam only after 10 consecutive messages and resets on another sender or a long gap', () => {
     const automation = new BaileysAutomationService(null);
     vi.useFakeTimers();
