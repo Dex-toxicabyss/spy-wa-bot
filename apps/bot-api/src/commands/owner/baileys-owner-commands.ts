@@ -20,6 +20,7 @@ const OWNER_BOOL_TOGGLES: Record<
     key:
       | 'autoread'
       | 'autotyping'
+      | 'privateGroupReplies'
       | 'readsw'
       | 'antideletepc'
       | 'antideleteself'
@@ -33,6 +34,7 @@ const OWNER_BOOL_TOGGLES: Record<
 > = {
   autoread: { key: 'autoread', label: 'Auto Read Pesan' },
   autotyping: { key: 'autotyping', label: 'Auto Typing Indicator' },
+  privatereply: { key: 'privateGroupReplies', label: 'Balasan Perintah Grup via Chat Pribadi' },
   readsw: { key: 'readsw', label: 'Auto Read Story/Status' },
   antideletepc: { key: 'antideletepc', label: 'Anti-Delete Chat Pribadi' },
   antideleteself: {
