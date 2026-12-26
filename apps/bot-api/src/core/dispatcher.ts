@@ -263,7 +263,7 @@ export class CommandDispatcher {
     const isPrefixed = rawText.startsWith(config.prefix);
 
     if (!isPrefixed) {
-      const autoRespon = await activeStore.findAutoRespon(rawText);
+      const autoRespon = await activeStore.findAutoRespon(rawText, input.senderPhone);
       if (autoRespon) {
         const renderedReply = autoRespon.reply.replaceAll('{prefix}', config.prefix);
         await adapter.sendText(input.senderPhone, renderedReply, input.waMessageId);
@@ -788,9 +788,11 @@ export class CommandDispatcher {
         }
       }
 
-      // Usage cards are validation failures, not completed command executions.
+      // Charge only completed operations. Worker queues charge nothing at enqueue time.
+      const failureCard = /╭───「 \*[^\n]*(?:FORMAT KURANG TEPAT|OFFLINE|BELUM TERSEDIA|TIDAK DITEMUKAN|TIDAK TERJANGKAU|GAGAL|TERLALU BESAR|KENDALA|TIDAK VALID|BELUM ADA)/i.test(preview);
       if (
         !isOwner && !user.premium && cmd.limitCost > 0 &&
+        ctx.limitChargeable !== false && !failureCard &&
         !preview.includes('FORMAT KURANG TEPAT')
       ) {
         const currentUser = await activeStore.getUserByPhone(user.phone);

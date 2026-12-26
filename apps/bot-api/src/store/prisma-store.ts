@@ -24,6 +24,7 @@ import {
 } from '@spy/shared';
 import type { Redis } from 'ioredis';
 import { enrichCommandMetadata } from '../core/registry.js';
+import { autoResponKey, decodeAutoResponKey } from './auto-respon-key.js';
 import {
   computeLevelFromExp,
   inferItemRarity,
@@ -1097,24 +1098,24 @@ export class PrismaBotStore implements BotStore {
     });
   }
 
-  async addAutoRespon(keyword: string, reply: string, createdBy: string): Promise<AutoResponDto> {
-    const clean = keyword.trim().toLowerCase();
+  async addAutoRespon(keyword: string, reply: string, createdBy: string, targetPhone?: string): Promise<AutoResponDto> {
+    const clean = autoResponKey(keyword, targetPhone);
     const row = await this.prisma.autoRespon.upsert({
       where: { keyword: clean },
       update: { reply: reply.trim(), createdBy },
       create: { keyword: clean, reply: reply.trim(), createdBy },
     });
     return {
-      keyword: row.keyword,
+      ...decodeAutoResponKey(row.keyword),
       reply: row.reply,
       createdBy: row.createdBy,
       createdAt: row.createdAt.toISOString(),
     };
   }
 
-  async deleteAutoRespon(keyword: string): Promise<boolean> {
+  async deleteAutoRespon(keyword: string, targetPhone?: string): Promise<boolean> {
     const res = await this.prisma.autoRespon.deleteMany({
-      where: { keyword: keyword.trim().toLowerCase() },
+      where: { keyword: autoResponKey(keyword, targetPhone) },
     });
     return res.count > 0;
   }
@@ -1122,20 +1123,23 @@ export class PrismaBotStore implements BotStore {
   async listAutoRespon(): Promise<AutoResponDto[]> {
     const rows = await this.prisma.autoRespon.findMany({ orderBy: { createdAt: 'desc' } });
     return rows.map((r) => ({
-      keyword: r.keyword,
+      ...decodeAutoResponKey(r.keyword),
       reply: r.reply,
       createdBy: r.createdBy,
       createdAt: r.createdAt.toISOString(),
     }));
   }
 
-  async findAutoRespon(text: string): Promise<AutoResponDto | null> {
-    const row = await this.prisma.autoRespon.findUnique({
-      where: { keyword: text.trim().toLowerCase() },
+  async findAutoRespon(text: string, senderPhone?: string): Promise<AutoResponDto | null> {
+    const targeted = senderPhone ? await this.prisma.autoRespon.findUnique({
+      where: { keyword: autoResponKey(text, senderPhone) },
+    }) : null;
+    const row = targeted ?? await this.prisma.autoRespon.findUnique({
+      where: { keyword: autoResponKey(text) },
     });
     if (!row) return null;
     return {
-      keyword: row.keyword,
+      ...decodeAutoResponKey(row.keyword),
       reply: row.reply,
       createdBy: row.createdBy,
       createdAt: row.createdAt.toISOString(),

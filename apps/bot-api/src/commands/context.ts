@@ -47,6 +47,7 @@ export interface MakerQueueController {
 }
 
 export interface CommandExecutionContext {
+  limitChargeable?: boolean;
   botId?: string | null;
   prefix?: string;
   invokedCommand?: string;

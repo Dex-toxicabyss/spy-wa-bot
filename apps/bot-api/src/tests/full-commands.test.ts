@@ -68,6 +68,53 @@ function buildTestHarness() {
 }
 
 describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
+  it('scopes auto responses to one number and keeps global fallback', async () => {
+    const { store, dispatcher } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner', messageText: '!addrespon halo|Halo semua' });
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner', messageText: '!addrespon 081234500001|halo|Halo khusus' });
+    expect((await store.findAutoRespon('halo', '6281234500001'))?.reply).toBe('Halo khusus');
+    expect((await store.findAutoRespon('halo', '6281234500002'))?.reply).toBe('Halo semua');
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner', messageText: '!delrespon 081234500001|halo' });
+    expect((await store.findAutoRespon('halo', '6281234500001'))?.reply).toBe('Halo semua');
+  });
+  it('lets configured owner kick a member without sender admin status when bot can moderate', async () => {
+    const { store, dispatcher } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const { socket, groupParticipantsUpdate } = createMockSocket();
+    (socket.groupMetadata as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: '120363000111@g.us', subject: 'Test Group', participants: [
+        { id: '6281234567890@s.whatsapp.net', admin: null },
+        { id: '6285711223344@s.whatsapp.net', admin: null },
+      ],
+    });
+    const baileysAdapter = new BaileysAdapter({
+      authDir: '.tmp_test_auth', adapterMode: 'baileys', namespace: 'main',
+      ownerNumbers: () => ['6281234567890'], onMessage: async () => {},
+    });
+    Object.assign(baileysAdapter as unknown as Record<string, unknown>, { sock: socket, status: 'connected' });
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: '120363000111@g.us', messageText: '!kick 6285711223344',
+      baileysSocket: socket, adapterOverride: baileysAdapter,
+    });
+    expect(groupParticipantsUpdate).toHaveBeenCalledWith(
+      '120363000111@g.us', ['6285711223344@s.whatsapp.net'], 'remove',
+    );
+  });
+  it('converts the replied sticker pixels for toimg instead of rendering an avatar card', async () => {
+    const { store, sim, dispatcher } = buildTestHarness();
+    await store.initialize([...COMMAND_CATALOG]);
+    const sticker = await sharp({ create: { width: 64, height: 64, channels: 3,
+      background: { r: 240, g: 20, b: 30 } } }).webp().toBuffer();
+    await dispatcher.dispatchMessage({ senderPhone: '6287770001234', senderName: 'Member',
+      messageText: '!toimg', mediaBase64: sticker.toString('base64') });
+    const image = sim.outbound.at(-1);
+    expect(image?.type).toBe('image');
+    const png = Buffer.from(image!.dataUrl!.split(',')[1]!, 'base64');
+    const pixel = await sharp(png).raw().toBuffer();
+    expect(pixel[0]).toBeGreaterThan(200);
+    expect(pixel[1]).toBeLessThan(60);
+  });
   it('activates antidelete & antideletepc state and caches/replays revoked DM and Group messages', async () => {
     const { store, dispatcher, automation } = buildTestHarness();
     await store.initialize([...COMMAND_CATALOG]);
@@ -1282,6 +1329,10 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
           c[1].caption.includes('Foto 1x lihat'),
       ),
     ).toBe(true);
+    expect(sendMessage.mock.calls.some((c) =>
+      c[0] === '6281234567890@s.whatsapp.net' && Buffer.isBuffer(c[1]?.image) &&
+      typeof c[1]?.caption === 'string' && c[1].caption.includes('Anti View-Once'),
+    )).toBe(true);
 
     // 2. Owner/self sends viewOnce audio/image in group -> also unwrapped & forwarded!
     await internal.handleUpsertMessage(

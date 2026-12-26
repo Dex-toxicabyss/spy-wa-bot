@@ -55,6 +55,7 @@ export async function handleDownloaderSuiteCommand(ctx: CommandExecutionContext)
   const result = downloaderQueue
     ? await downloaderQueue.processDownload(jobInput)
     : await executeDownloadJob(jobInput);
+  if (!result.ok || !result.buffer) ctx.limitChargeable = false;
 
   if (result.buffer && result.mimeType) {
     if (result.asDocument || result.mimeType.startsWith('audio/')) {

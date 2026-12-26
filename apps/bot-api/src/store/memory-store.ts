@@ -24,6 +24,7 @@ import {
   maskPhoneNumber,
   resolveVipPatch,
 } from './helpers.js';
+import { autoResponKey } from './auto-respon-key.js';
 import type {
   ActiveGameState,
   BotStore,
@@ -989,28 +990,30 @@ export class MemoryBotStore implements BotStore {
     };
   }
 
-  async addAutoRespon(keyword: string, reply: string, createdBy: string): Promise<AutoResponDto> {
+  async addAutoRespon(keyword: string, reply: string, createdBy: string, targetPhone?: string): Promise<AutoResponDto> {
     const clean = keyword.trim().toLowerCase();
     const item: AutoResponDto = {
       keyword: clean,
+      targetPhone,
       reply: reply.trim(),
       createdBy,
       createdAt: new Date().toISOString(),
     };
-    this.autoResponMap.set(clean, item);
+    this.autoResponMap.set(autoResponKey(clean, targetPhone), item);
     return item;
   }
 
-  async deleteAutoRespon(keyword: string): Promise<boolean> {
-    return this.autoResponMap.delete(keyword.trim().toLowerCase());
+  async deleteAutoRespon(keyword: string, targetPhone?: string): Promise<boolean> {
+    return this.autoResponMap.delete(autoResponKey(keyword, targetPhone));
   }
 
   async listAutoRespon(): Promise<AutoResponDto[]> {
     return Array.from(this.autoResponMap.values());
   }
 
-  async findAutoRespon(text: string): Promise<AutoResponDto | null> {
-    return this.autoResponMap.get(text.trim().toLowerCase()) ?? null;
+  async findAutoRespon(text: string, senderPhone?: string): Promise<AutoResponDto | null> {
+    const targeted = senderPhone ? this.autoResponMap.get(autoResponKey(text, senderPhone)) : null;
+    return targeted ?? this.autoResponMap.get(autoResponKey(text)) ?? null;
   }
 
   async checkCooldown(

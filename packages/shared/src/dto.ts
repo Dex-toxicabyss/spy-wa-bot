@@ -142,6 +142,7 @@ export interface RedeemCodeDto {
 
 export interface AutoResponDto {
   keyword: string;
+  targetPhone?: string;
   reply: string;
   createdBy: string;
   createdAt: string;

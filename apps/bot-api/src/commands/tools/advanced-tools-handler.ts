@@ -476,9 +476,11 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
       if (res.ok) {
         const audioBuf = Buffer.from(await res.arrayBuffer());
         if (ctx.baileysSocket && ctx.replyJid) {
+          const { convertMedia } = await import('../../services/media-converter.js');
+          const voiceNote = await convertMedia(audioBuf, 'voice-note', 'audio/mpeg');
           await ctx.baileysSocket.sendMessage(ctx.replyJid, {
-            audio: audioBuf,
-            mimetype: 'audio/mp4',
+            audio: voiceNote,
+            mimetype: 'audio/ogg; codecs=opus',
             ptt: true,
           });
           return 'Voice note TTS dikirim';
@@ -546,19 +548,19 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
     } catch {
       // fallback deterministic hash
     }
-    const code = crypto.createHash('sha1').update(url).digest('hex').slice(0, 7);
+    ctx.limitChargeable = false;
     const msg = spyCard({
-      title: 'SHORTLINK LOKAL',
-      badge: code,
+      title: 'SHORTLINK BELUM TERSEDIA',
+      badge: 'TINYURL OFFLINE',
       sections: [
         {
           lines: [
-            `• Kode Ringkas: \`https://spy.link/${code}\``,
             `• Target Asal: ${url}`,
+            '• Tautan pendek belum dibuat karena layanan tidak merespons.',
           ],
         },
       ],
-      footer: 'Layanan penyingkat eksternal sedang offline; kode deterministik lokal dibuat.',
+      footer: `Coba lagi lewat ${prefix}shortlink <url>.`,
     });
     await adapter.sendText(senderPhone, msg);
     return msg;
@@ -566,37 +568,33 @@ export async function handleAdvancedToolsCommand(ctx: CommandExecutionContext): 
 
   if (name === 'ssweb') {
     const rawUrl = text.startsWith('http') ? text : `https://${text || 'nodejs.org'}`;
-    let pageTitle = rawUrl;
     try {
-      const res = await fetch(rawUrl, { signal: AbortSignal.timeout(5000) });
-      if (res.ok) {
-        const html = await res.text();
-        const m = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-        if (m?.[1]) pageTitle = `${m[1].trim().slice(0, 48)} (${rawUrl})`;
+      const target = new URL(rawUrl);
+      if (!['http:', 'https:'].includes(target.protocol) || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?)/i.test(target.hostname)) {
+        throw new Error('URL publik HTTP/HTTPS diperlukan.');
       }
-    } catch {
-      // use rawUrl
-    }
-    const png = await renderMakerImagePng('banner', pageTitle, senderName);
-    await adapter.sendImageBuffer(
-      senderPhone,
-      png,
-      'image/png',
-      spyCard({
+      const res = await fetch(`https://image.thum.io/get/png/width/900/${target.toString()}`, {
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok || !res.headers.get('content-type')?.startsWith('image/')) {
+        throw new Error(`Layanan screenshot tidak menghasilkan gambar (HTTP ${res.status}).`);
+      }
+      const image = Buffer.from(await res.arrayBuffer());
+      if (!image.length || image.length > 16 * 1024 * 1024) throw new Error('Gambar kosong atau melebihi 16 MB.');
+      await adapter.sendImageBuffer(senderPhone, image, res.headers.get('content-type')!.split(';')[0]!, spyCard({
         title: 'PRATINJAU SITUS WEB',
         badge: `${prefix}ssweb`,
-        sections: [
-          {
-            lines: [
-              `• URL: ${rawUrl}`,
-              `• Judul: ${pageTitle}`,
-            ],
-          },
-        ],
+        sections: [{ lines: [`• URL: ${rawUrl}`] }],
         footer: `Pratinjau dibuat pada ${formatWibTime()}.`,
-      }),
-    );
-    return 'Snapshot web dikirim';
+      }));
+      return 'Screenshot web dikirim';
+    } catch (err) {
+      ctx.limitChargeable = false;
+      const msg = spyCard({ title: 'SCREENSHOT WEB GAGAL',
+        sections: [{ lines: [err instanceof Error ? err.message : 'Halaman tidak dapat dipotret.'] }] });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
   }
 
   if (name === 'tourl') {

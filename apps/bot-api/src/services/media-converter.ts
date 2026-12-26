@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import sharp from 'sharp';
 import { MAX_MEDIA_FILE_BYTES, runWithTempDir } from './media-renderer.js';
 
 const execFileAsync = promisify(execFile);
@@ -39,5 +40,21 @@ export async function convertMedia(
       throw new Error('Hasil konversi kosong atau melebihi batas 16 MB.');
     }
     return output;
+  });
+}
+
+export async function animateSticker(stickerWebp: Buffer): Promise<Buffer> {
+  return runWithTempDir(async (dir) => {
+    const input = path.join(dir, 'frame.png');
+    const output = path.join(dir, 'animated.webp');
+    await fs.writeFile(input, await sharp(stickerWebp).png().toBuffer());
+    await execFileAsync('ffmpeg', [
+      '-y', '-loop', '1', '-framerate', '8', '-i', input,
+      '-t', '2', '-vf', 'scale=512:512,format=rgba,fade=t=in:st=0:d=0.35:alpha=1,fade=t=out:st=1.5:d=0.35:alpha=1',
+      '-an', '-c:v', 'libwebp_anim', '-loop', '0', '-q:v', '65', output,
+    ], { timeout: 30_000, maxBuffer: 1024 * 1024 });
+    const result = await fs.readFile(output);
+    if (!result.length || result.length > MAX_MEDIA_FILE_BYTES) throw new Error('Stiker animasi melebihi batas 16 MB.');
+    return result;
   });
 }

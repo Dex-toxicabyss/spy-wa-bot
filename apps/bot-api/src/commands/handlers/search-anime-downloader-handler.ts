@@ -407,46 +407,75 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
     return 'Visual preview dikirim';
   }
 
-  const staticCards: Record<string, { title: string; body: string }> = {
+  if (name === 'negara') {
+    const country = query || 'Indonesia';
+    const response = await safeFetchJson<Array<{
+      name?: { common?: string }; capital?: string[]; currencies?: Record<string, { name?: string }>;
+      region?: string; subregion?: string;
+    }>>(`https://restcountries.com/v3.1/name/${encodeURIComponent(country)}?fields=name,capital,currencies,region,subregion`);
+    const item = response.ok && Array.isArray(response.data) ? response.data[0] : undefined;
+    if (!item) ctx.limitChargeable = false;
+    const msg = item ? spyCard({ title: 'PROFIL NEGARA', badge: item.name?.common ?? country,
+      sections: [{ lines: [
+        `• Ibu kota: ${item.capital?.join(', ') || 'Tidak tersedia'}`,
+        `• Mata uang: ${Object.entries(item.currencies ?? {}).map(([code, value]) => `${code} ${value.name ?? ''}`).join(', ') || 'Tidak tersedia'}`,
+        `• Kawasan: ${item.subregion ?? item.region ?? 'Tidak tersedia'}`,
+      ] }], footer: 'Sumber: REST Countries.' })
+      : spyCard({ title: 'NEGARA TIDAK DITEMUKAN', sections: [{ lines: [`Data negara ${country} belum tersedia.`] }] });
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  const lookup: Record<string, Record<string, string>> = {
+    kbbi: { algoritma: 'Urutan langkah logis untuk menyelesaikan masalah.', cepat: 'Dalam waktu singkat; lekas.', besar: 'Lebih dari ukuran sedang; luas atau tinggi.' },
+    kamus: { resilient: 'Tangguh; mampu pulih dari gangguan.', cepat: 'Fast; quick.', besar: 'Big; large.' },
+    sinonim: { cepat: 'lekas, gesit, kilat', besar: 'luas, agung, raya' },
+    antonim: { besar: 'kecil', cepat: 'lambat' },
+  };
+  if (lookup[name]) {
+    const word = (query || ({ kbbi: 'algoritma', kamus: 'resilient', sinonim: 'cepat', antonim: 'besar' } as Record<string, string>)[name]!).toLowerCase();
+    let result = lookup[name]![word];
+    if (name === 'kbbi' && /^[\p{L}-]{2,40}$/u.test(word)) {
+      const remote = await safeFetchJson<{ entries?: Array<{ definitions?: Array<{ definition?: string }> }> }>(
+        `https://kbbi.raf555.dev/api/v1/entry/${encodeURIComponent(word)}`,
+      );
+      const definition = remote.ok ? remote.data.entries?.flatMap((entry) => entry.definitions ?? [])
+        .map((item) => item.definition).find(Boolean) : undefined;
+      if (definition) result = definition.slice(0, 350);
+    }
+    if (!result) ctx.limitChargeable = false;
+    const msg = spyCard({ title: result ? name.toUpperCase() : 'KATA TIDAK DITEMUKAN', badge: word,
+      sections: [{ lines: [result ? `• ${word}: ${result}` : `Belum ada data lokal untuk “${word}”.`] }],
+      footer: name === 'kbbi' ? 'Sumber: API KBBI publik; fallback lokal bila tidak tersedia.' : 'Kamus lokal bot hanya memuat kata yang sudah diverifikasi.' });
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  const staticCards: Record<string, { title: string; body: string; key: string }> = {
     alkitab: {
       title: 'KUTIPAN ALKITAB',
       body: '*1 Korintus 13:4-5* — "Kasih itu sabar; kasih itu murah hati; ia tidak cemburu."',
-    },
-    kbbi: {
-      title: 'KAMUS BESAR BAHASA INDONESIA',
-      body: `*${query || 'algoritma'}*: Urutan langkah logis pengambilan keputusan untuk memecahkan masalah.`,
-    },
-    kamus: {
-      title: 'KAMUS ISTILAH',
-      body: `*${query || 'resilient'}*: Tangguh, lenting, dan mampu pulih cepat dari gangguan.`,
-    },
-    sinonim: {
-      title: 'SINONIM KATA',
-      body: `• Kata: *${query || 'cepat'}*\n• Padanan: kilat, gesit, cekatan, tangkas, laju.`,
-    },
-    antonim: {
-      title: 'ANTONIM KATA',
-      body: `• Kata: *${query || 'besar'}*\n• Lawan Kata: kecil, mungil, mini, sempit.`,
+      key: '1 korintus 13:4-5',
     },
     hadits: {
       title: 'MUTIARA HADITS',
       body: '*HR. Bukhari & Muslim*: "Barangsiapa beriman kepada Allah dan hari akhir, hendaklah ia berkata baik atau diam."',
+      key: '1',
     },
     doa: {
       title: 'DOA MENUNTUT ILMU',
       body: '"Robbi zidnii ‘ilman warzuqnii fahman" — Ya Tuhanku, tambahkanlah aku ilmu dan karuniakanlah kepahaman.',
+      key: 'belajar',
     },
     asmaulhusna: {
       title: 'ASMAUL HUSNA',
       body: '*Ar-Rahman (الرَّحْمَنُ)* — Yang Maha Pengasih kepada seluruh makhluk-Nya.',
-    },
-    negara: {
-      title: 'PROFIL NEGARA',
-      body: `• Negara: *${query || 'Indonesia'}*\n• Ibu Kota: Nusantara / Jakarta • Mata Uang: IDR • Zona: WIB/WITA/WIT`,
+      key: '1',
     },
   };
   const chosenStatic = staticCards[name];
-  const reply = chosenStatic
+  if (chosenStatic && query && query.toLowerCase() !== chosenStatic.key) ctx.limitChargeable = false;
+  const reply = chosenStatic && (!query || query.toLowerCase() === chosenStatic.key)
     ? spyCard({
         title: chosenStatic.title,
         badge: `${prefix}${name}`,
@@ -454,13 +483,13 @@ export async function handleSearchCommand(ctx: CommandExecutionContext): Promise
         footer: `Ketik ${prefix}menu search untuk perintah pengetahuan lainnya.`,
       })
     : spyCard({
-        title: 'HASIL PENCARIAN',
+        title: 'DATA TIDAK DITEMUKAN',
         badge: `${prefix}${name}`,
         sections: [
           {
             lines: [
               `• Kueri: *${query || 'Ringkasan Umum'}*`,
-              '• Status: Data referensi berhasil disiapkan.',
+              '• Status: Referensi untuk kueri ini belum tersedia.',
             ],
           },
         ],
@@ -501,7 +530,31 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
     return msg;
   }
 
-  if (name === 'waifu' || name === 'neko' || name === 'megumin' || name === 'shinobu' || name === 'randomanime') {
+  if (name === 'randomanime' || name === 'shinobu') {
+    const url = name === 'randomanime'
+      ? 'https://api.jikan.moe/v4/random/anime'
+      : 'https://api.jikan.moe/v4/characters?q=Shinobu%20Kochou&limit=5';
+    const res = await safeFetchJson<{ data?: { title?: string; name?: string; images?: { jpg?: { image_url?: string } } } | Array<{ title?: string; name?: string; images?: { jpg?: { image_url?: string } } }> }>(url);
+    const item = res.ok ? (Array.isArray(res.data.data)
+      ? res.data.data.find((entry) => /shinobu/i.test(entry.name ?? ''))
+      : res.data.data) : undefined;
+    const imageUrl = item?.images?.jpg?.image_url;
+    if (imageUrl) {
+      await adapter.sendImageByUrl(senderPhone, imageUrl, spyCard({
+        title: name === 'randomanime' ? 'ANIME ACAK' : 'SHINOBU',
+        sections: [{ lines: [item?.title ?? item?.name ?? name] }],
+        footer: 'Sumber: Jikan / MyAnimeList.',
+      }));
+      return `Gambar ${name} dikirim`;
+    }
+    ctx.limitChargeable = false;
+    const msg = spyCard({ title: 'DATA ANIME BELUM TERSEDIA',
+      sections: [{ lines: [`Gambar ${name} belum berhasil diambil.`] }] });
+    await adapter.sendText(senderPhone, msg);
+    return msg;
+  }
+
+  if (name === 'waifu' || name === 'neko' || name === 'megumin') {
     const endpoint = name === 'neko' ? 'neko' : name === 'megumin' ? 'megumin' : 'waifu';
     const res = await safeFetchJson<{ url?: string }>(`https://api.waifu.pics/sfw/${endpoint}`);
     if (res.ok && res.data.url) {
@@ -581,7 +634,7 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
                 ],
               },
             ],
-            footer: `Ketik ${prefix}jadwalanime monday untuk cek jadwal rilis mingguan.`,
+            footer: `Sumber: Jikan / MyAnimeList. Ketik ${prefix}jadwalanime monday untuk jadwal.`,
           })
         : spyUsageError({
             command: name,
@@ -629,8 +682,8 @@ export async function handleAnimeCommand(ctx: CommandExecutionContext): Promise<
   const msg =
     name === 'quotesanime'
       ? spyCard({
-          title: 'KUTIPAN ANIME',
-          badge: 'QUOTES',
+          title: 'MOTIVASI BERTEMA ANIME',
+          badge: 'TEKS ORIGINAL',
           sections: [
             {
               lines: [

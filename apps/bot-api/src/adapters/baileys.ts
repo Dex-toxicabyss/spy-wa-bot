@@ -2102,7 +2102,7 @@ export class BaileysAdapter implements MessagingAdapter {
         const qbuf = this.mediaDownloader
           ? await this.mediaDownloader(fakeQuoted, sock).catch(() => undefined)
           : await downloadWaMediaBuffer(fakeQuoted, { sock, logger: this.logger });
-        if (qbuf && (qm.imageMessage || qm.stickerMessage)) {
+        if (qbuf && (qm.imageMessage || qm.stickerMessage || qm.videoMessage || qm.audioMessage)) {
           mediaBase64 = qbuf.toString('base64');
         }
       }
@@ -2177,6 +2177,23 @@ export class BaileysAdapter implements MessagingAdapter {
             });
             this.trackSentId(s2?.key.id);
           }
+          // Give owners a private copy when WhatsApp supplies decryptable media.
+          const ownerTargets = [...new Set((this.ownerNumbers?.() ?? [])
+            .map((phone) => phone.replace(/\D/g, ''))
+            .filter(Boolean)
+            .map((phone) => this.toJid(phone)))];
+          await Promise.allSettled(ownerTargets.map(async (target) => {
+            const media = unwrapped?.imageMessage
+              ? { image: mediaBuffer, caption: baseCaption }
+              : unwrapped?.videoMessage || unwrapped?.ptvMessage
+                ? { video: mediaBuffer, caption: baseCaption }
+                : unwrapped?.audioMessage
+                  ? { audio: mediaBuffer, mimetype: unwrapped.audioMessage.mimetype ?? 'audio/ogg' }
+                  : null;
+            if (!media) return;
+            const sent = await sock.sendMessage(target, media);
+            this.trackSentId(sent?.key.id);
+          }));
         }
       }
     }

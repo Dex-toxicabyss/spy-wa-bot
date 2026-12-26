@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import sharp from 'sharp';
 import {
   checkTwoStepConfirmation,
   formatNumber,
@@ -10,7 +11,7 @@ import {
   spyUsageError,
 } from '../../core/formatter.js';
 import { BaileysAutomationService } from '../../services/baileys-automation-service.js';
-import { convertMedia } from '../../services/media-converter.js';
+import { animateSticker, convertMedia } from '../../services/media-converter.js';
 import {
   renderBarcodePng,
   renderMakerImagePng,
@@ -24,6 +25,7 @@ import { safeFetchJson } from '../../utils/http.js';
 import { unwrapWaMessageContent } from '../../utils/wa-media.js';
 import { caesarCipher, makeReadMore } from '../../utils/text-transforms.js';
 import type { CommandExecutionContext } from '../context.js';
+import { normalizeAutoResponPhone } from '../../store/auto-respon-key.js';
 import { handleMakerSuiteCommand } from '../maker/maker-handler.js';
 import {
   handleAdvancedStickerPackCommand,
@@ -135,7 +137,20 @@ export async function handleStickerCommand(ctx: CommandExecutionContext): Promis
   }
 
   if (name === 'toimg') {
-    const png = await renderMakerImagePng('avatar', text || 'Sticker -> PNG', senderName, ctx.mediaBase64);
+    const source = ctx.mediaBase64
+      ? Buffer.from(ctx.mediaBase64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+      : ctx.mediaId && adapter.downloadMedia
+        ? (await adapter.downloadMedia(ctx.mediaId))?.buffer
+        : undefined;
+    if (!source?.length) {
+      const msg = spyUsageError({ command: name, prefix,
+        reason: 'Balas stiker atau kirim stiker dengan caption command ini.',
+        usage: `${prefix}toimg (reply stiker)`, examples: [`${prefix}toimg`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const png = await sharp(source, { animated: false }).png().toBuffer();
     await adapter.sendImageBuffer(
       senderPhone,
       png,
@@ -153,14 +168,39 @@ export async function handleStickerCommand(ctx: CommandExecutionContext): Promis
   const packOut = await handleAdvancedStickerPackCommand(ctx);
   if (packOut) return packOut;
 
+  if (name === 'stickeraudio') {
+    const source = ctx.mediaBase64 ? Buffer.from(ctx.mediaBase64.replace(/^data:[^;]+;base64,/, ''), 'base64') : undefined;
+    const content = unwrapWaMessageContent(ctx.rawMessage?.message);
+    const quoted = unwrapWaMessageContent(content?.extendedTextMessage?.contextInfo?.quotedMessage);
+    const audioMime = content?.audioMessage?.mimetype ?? quoted?.audioMessage?.mimetype;
+    if (!source?.length || !audioMime) {
+      const msg = spyUsageError({ command: name, prefix,
+        reason: 'Balas pesan audio dengan command ini untuk mengirim stiker dan voice note terpisah.',
+        usage: `${prefix}stickeraudio <teks> (reply audio)`, examples: [`${prefix}stickeraudio Halo!`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const voiceNote = await convertMedia(source, 'voice-note', audioMime);
+    const sticker = await renderTextStickerWebp(text || 'SPY AUDIO', 'sticker', senderName);
+    await adapter.sendStickerBuffer(senderPhone, sticker, 'stickeraudio.webp');
+    if (ctx.baileysSocket && ctx.replyJid) {
+      await ctx.baileysSocket.sendMessage(ctx.replyJid, { audio: voiceNote, mimetype: 'audio/ogg; codecs=opus', ptt: true });
+    } else {
+      await adapter.sendDocumentBuffer(senderPhone, voiceNote, 'audio/ogg', 'stickeraudio.ogg');
+    }
+    return 'Stiker dan audio terpisah berhasil dikirim';
+  }
+
   const variant = STICKER_TO_VARIANT[name] ?? 'sticker';
-  const webp = await renderTextStickerWebp(
+  let webp = await renderTextStickerWebp(
     text || `${config.botName} Sticker`,
     variant,
     senderName,
     ctx.mediaBase64,
     { pack: user.stickerPack, author: user.stickerAuthor },
   );
+  if (name === 'bratvideo') webp = await animateSticker(webp);
   await adapter.sendStickerBuffer(senderPhone, webp, `${name}.webp`);
   return `Stiker WebP 512x512 (${variant}) dikirim`;
 }
@@ -269,6 +309,7 @@ export async function handleMediaCommand(ctx: CommandExecutionContext): Promise<
     mediaId: ctx.mediaId,
     mediaBase64: ctx.mediaBase64,
   });
+  ctx.limitChargeable = false;
   return `Media job ${jobId} (${prefix}${name}) diantrekan`;
 }
 
@@ -1267,30 +1308,34 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
   }
 
   if (name === 'addrespon' || name === 'upres') {
-    const [keyword = '', reply = ''] = rawArgs.includes('|')
-      ? rawArgs.split('|', 2)
-      : [rawArgs, ctx.quotedText ?? ''];
-    if (!keyword.trim() || !reply.trim()) {
+    const parts = rawArgs.split('|');
+    const targeted = parts.length >= 3;
+    const targetPhone = targeted ? normalizeAutoResponPhone(parts.shift() ?? '') : undefined;
+    const keyword = parts.shift() ?? '';
+    const reply = parts.join('|') || ctx.quotedText || '';
+    if (!keyword.trim() || !reply.trim() || (targeted && !targetPhone)) {
       const msg = spyUsageError({
         command: name,
         prefix,
         reason: 'Kata pemicu atau isi balasan otomatis belum lengkap.',
-        usage: `${prefix}${name} <keyword>|<isi_balasan>`,
+        usage: `${prefix}${name} [nomor|]<keyword>|<isi_balasan>`,
         examples: [
           `${prefix}${name} harga|Cek paket lengkap dengan ketik ${prefix}upgrade`,
           `${prefix}${name} jam buka|Admin aktif 08:00 - 22:00 WIB`,
+          `${prefix}${name} 081234567890|halo|Balasan khusus nomor ini`,
         ],
       });
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const item = await store.addAutoRespon(keyword, reply, senderPhone);
+    const item = await store.addAutoRespon(keyword, reply, senderPhone, targetPhone ?? undefined);
     const msg = spyCard({
       title: 'OWNER • AUTO-RESPON DISIMPAN',
       badge: name === 'upres' ? 'DIPERBARUI' : 'AKTIF',
       sections: [
         {
           lines: [
+          `• Target: *${item.targetPhone ?? 'Semua nomor'}*`,
             `• Pemicu: *"${item.keyword}"*`,
             `• Balasan: "${item.reply.slice(0, 120)}"`,
             `• Waktu: ${formatWibTime()}`,
@@ -1319,7 +1364,7 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
       return gate.promptCard!;
     }
     for (const rule of existing) {
-      await store.deleteAutoRespon(rule.keyword);
+      await store.deleteAutoRespon(rule.keyword, rule.targetPhone);
     }
     const msg = spyCard({
       title: 'OWNER • RESET AUTO-RESPON',
@@ -1441,12 +1486,25 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
       await adapter.sendText(senderPhone, msg);
       return msg;
     }
-    const ok = await store.deleteAutoRespon(keyInput);
+    const [maybePhone, ...rest] = keyInput.split('|');
+    const targeted = rest.length > 0;
+    const targetPhone = targeted ? normalizeAutoResponPhone(maybePhone ?? '') : undefined;
+    const keyword = targeted ? rest.join('|').trim() : keyInput;
+    if (!keyword || (targeted && !targetPhone)) {
+      const msg = spyUsageError({ command: 'delrespon', prefix,
+        reason: 'Nomor atau keyword tidak valid.',
+        usage: `${prefix}delrespon [nomor|]<keyword>`,
+        examples: [`${prefix}delrespon 081234567890|halo`, `${prefix}delrespon halo`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const ok = await store.deleteAutoRespon(keyword, targetPhone ?? undefined);
     const msg = ok
       ? spyCard({
           title: 'AUTO-RESPON DIHAPUS',
-          badge: keyInput.slice(0, 16),
-          sections: [{ lines: [`Aturan pemicu *"${keyInput}"* telah dihapus.`] }],
+          badge: keyword.slice(0, 16),
+          sections: [{ lines: [`Aturan pemicu *"${keyword}"* untuk *${targetPhone ?? 'semua nomor'}* telah dihapus.`] }],
           footer: `Cek daftar sisa aturan lewat ${prefix}listrespon.`,
         })
       : spyCard({
@@ -1460,7 +1518,16 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
   }
 
   if (name === 'listrespon') {
-    const list = await store.listAutoRespon();
+    const filterPhone = rawArgs.trim() ? normalizeAutoResponPhone(rawArgs.trim()) : undefined;
+    if (rawArgs.trim() && !filterPhone) {
+      const msg = spyUsageError({ command: name, prefix,
+        reason: 'Nomor filter tidak valid.', usage: `${prefix}listrespon [nomor]`,
+        examples: [`${prefix}listrespon 081234567890`],
+      });
+      await adapter.sendText(senderPhone, msg);
+      return msg;
+    }
+    const list = (await store.listAutoRespon()).filter((rule) => !filterPhone || rule.targetPhone === filterPhone);
     if (list.length === 0) {
       const msg = spyEmptyList({
         title: 'DAFTAR AUTO-RESPON',
@@ -1476,7 +1543,7 @@ export async function handleOwnerCloudCommand(ctx: CommandExecutionContext): Pro
       badge: `${formatNumber(list.length)} ATURAN`,
       sections: [
         {
-          lines: list.map((r) => `• *"${r.keyword}"* → ${r.reply.slice(0, 80)}`),
+          lines: list.map((r) => `• *${r.targetPhone ?? 'Semua nomor'}* | *"${r.keyword}"* → ${r.reply.slice(0, 80)}`),
         },
       ],
       footer: `Hapus aturan dengan ${prefix}delrespon <keyword>.`,

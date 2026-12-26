@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SimulatorAdapter } from '../adapters/simulator.js';
 import { rollWeightedGacha, getVipMultiplier } from '../commands/user/rpg-vip-handler.js';
 import { loadEnv } from '../config/env.js';
@@ -10,13 +10,26 @@ import { DuelService } from '../services/duel-service.js';
 import { GameEngine } from '../services/game-engine.js';
 import { renderMakerImagePng } from '../services/media-renderer.js';
 import { MemoryBotStore } from '../store/memory-store.js';
-import { createDownloaderWorkerController } from '../workers/downloader-worker.js';
+import { createDownloaderWorkerController, executeDownloadJob } from '../workers/downloader-worker.js';
 import { createMakerWorkerController } from '../workers/maker-worker.js';
 import { createDispatchQueue } from '../workers/media-worker.js';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 describe('RPG Economy, Concurrency, VIP Tiers, Menfess, Downloader & Maker', () => {
+  it('downloads a public MediaFire file instead of reporting HEAD metadata as success', async () => {
+    const page = new Response('<a id="downloadButton" href="https://download1.mediafire.com/file.bin">Download</a>');
+    const file = new Response(Buffer.from('public file'), { headers: { 'content-type': 'application/octet-stream' } });
+    Object.defineProperty(file, 'url', { value: 'https://download1.mediafire.com/file.bin' });
+    const fetchMock = vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce(file);
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const result = await executeDownloadJob({ platform: 'mediafire', query: 'https://www.mediafire.com/file/test', userPhone: '6281234567890' });
+      expect(result.ok).toBe(true);
+      expect(result.buffer?.toString()).toBe('public file');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('prevents negative balances under concurrent !transfer and !deposit race conditions', async () => {
     const store = new MemoryBotStore();
     await store.initialize([...COMMAND_CATALOG]);

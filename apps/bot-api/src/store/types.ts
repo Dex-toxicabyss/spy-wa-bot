@@ -213,10 +213,10 @@ export interface BotStore {
   listRedeemCodes(): Promise<RedeemCodeDto[]>;
   redeemCode(phone: string, code: string): Promise<RedeemResult>;
 
-  addAutoRespon(keyword: string, reply: string, createdBy: string): Promise<AutoResponDto>;
-  deleteAutoRespon(keyword: string): Promise<boolean>;
+  addAutoRespon(keyword: string, reply: string, createdBy: string, targetPhone?: string): Promise<AutoResponDto>;
+  deleteAutoRespon(keyword: string, targetPhone?: string): Promise<boolean>;
   listAutoRespon(): Promise<AutoResponDto[]>;
-  findAutoRespon(text: string): Promise<AutoResponDto | null>;
+  findAutoRespon(text: string, senderPhone?: string): Promise<AutoResponDto | null>;
 
   checkCooldown(
     phone: string,

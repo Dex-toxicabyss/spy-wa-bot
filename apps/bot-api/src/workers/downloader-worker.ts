@@ -22,6 +22,66 @@ const execFileAsync = promisify(execFile);
 const AUDIO_PLATFORMS = new Set(['ytmp3', 'spotify', 'soundcloud', 'tiktokmp3']);
 const DOC_PLATFORMS = new Set(['gdrive', 'mediafire']);
 
+function isTrustedDocumentHost(raw: string, platform: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    return platform === 'gdrive'
+      ? host === 'drive.google.com' || host === 'drive.usercontent.google.com' || host.endsWith('.googleusercontent.com')
+      : host === 'mediafire.com' || host.endsWith('.mediafire.com');
+  } catch { return false; }
+}
+
+async function downloadPublicDocument(platform: string, rawUrl: string): Promise<DownloadJobResult> {
+  try {
+    if (!isTrustedDocumentHost(rawUrl, platform)) throw new Error('Domain dokumen tidak valid.');
+    let downloadUrl = rawUrl;
+    if (platform === 'gdrive') {
+      const parsed = new URL(rawUrl);
+      const fileId = parsed.pathname.match(/\/file\/d\/([^/]+)/)?.[1] ?? parsed.searchParams.get('id');
+      if (!fileId || !/^[\w-]{10,}$/.test(fileId)) throw new Error('ID file Google Drive tidak ditemukan.');
+      downloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+    } else {
+      const page = await fetch(rawUrl, { signal: AbortSignal.timeout(10_000) });
+      if (!page.ok) throw new Error(`Halaman MediaFire HTTP ${page.status}.`);
+      const html = (await page.text()).slice(0, 1_000_000);
+      const button = html.match(/<a\b[^>]*\bid=["']downloadButton["'][^>]*>/i)?.[0];
+      const href = button?.match(/\bhref=["']([^"']+)["']/i)?.[1]?.replaceAll('&amp;', '&');
+      if (!href) throw new Error('Tautan unduhan publik MediaFire tidak ditemukan.');
+      downloadUrl = new URL(href, rawUrl).toString();
+    }
+    if (!isTrustedDocumentHost(downloadUrl, platform)) throw new Error('Tujuan unduhan berada di luar domain layanan.');
+    const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(45_000) });
+    if (!res.ok || !res.body) throw new Error(`Unduhan HTTP ${res.status}.`);
+    const finalHostOk = isTrustedDocumentHost(res.url, platform);
+    if (!finalHostOk) throw new Error('Redirect unduhan menuju domain tak dikenal.');
+    const mimeType = res.headers.get('content-type')?.split(';')[0] ?? 'application/octet-stream';
+    if (mimeType === 'text/html') throw new Error('File privat atau perlu konfirmasi Google Drive; halaman HTML diterima.');
+    const declaredSize = Number(res.headers.get('content-length') ?? 0);
+    if (declaredSize > MAX_DOCUMENT_FILE_BYTES) throw new Error('Ukuran file melebihi 100 MB.');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of res.body) {
+      const bytes = Buffer.from(chunk);
+      size += bytes.length;
+      if (size > MAX_DOCUMENT_FILE_BYTES) throw new Error('Ukuran file melebihi 100 MB.');
+      chunks.push(bytes);
+    }
+    if (!size) throw new Error('File kosong.');
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const filename = (disposition.match(/filename\*?=(?:UTF-8''|["']?)([^"';]+)/i)?.[1]
+      ? decodeURIComponent(disposition.match(/filename\*?=(?:UTF-8''|["']?)([^"';]+)/i)![1]!)
+      : new URL(res.url).pathname.split('/').pop())?.replace(/[^\w.() -]/g, '_') || `${platform}-file.bin`;
+    return { ok: true, message: `Berkas ${platform.toUpperCase()} berhasil diunduh (${formatNumber(Math.round(size / 1024))} KB).`,
+      buffer: Buffer.concat(chunks), mimeType, filename, asDocument: true };
+  } catch (err) {
+    return { ok: false, message: spyCard({ title: 'UNDUHAN DOKUMEN GAGAL', badge: platform.toUpperCase(),
+      sections: [{ lines: [err instanceof Error ? err.message : 'Berkas tidak dapat diunduh.'] }],
+      footer: 'Pastikan file dapat diakses publik lalu coba lagi.' }) };
+  }
+}
+
 const PLATFORM_DOMAINS: Record<string, RegExp> = {
   ytmp3: /(youtube\.com|youtu\.be)/i,
   ytmp4: /(youtube\.com|youtu\.be)/i,
@@ -114,25 +174,23 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
   const query = input.query.trim();
   const prefix = input.prefix || '!';
 
-  if (platform === 'ytsearch' || platform === 'play' || (platform === 'spotify' && !isSafeHttpUrl(query))) {
+  if (platform === 'ytsearch' || platform === 'play') {
     return runSearchFallback(platform, query);
+  }
+
+  if (platform === 'spotify' && !isSafeHttpUrl(query)) {
+    return { ok: false, message: spyUsageError({ command: platform, prefix,
+      reason: 'Pencarian judul Spotify belum tersedia. Kirim tautan trek Spotify.',
+      usage: `${prefix}spotify <url_trek>`, examples: [`${prefix}spotify https://open.spotify.com/track/...`],
+    }) };
   }
 
   if (platform === 'igstory' && !query.startsWith('http')) {
     return {
-      ok: true,
-      message: spyCard({
-        title: 'INSTAGRAM STORY',
-        badge: `@${query.replace(/^@/, '')}`,
-        sections: [
-          {
-            lines: [
-              `• Target Akun: *@${query.replace(/^@/, '')}*`,
-              '• Status: Profil publik terdeteksi siap diproses.',
-            ],
-          },
-        ],
-        footer: `Kirim tautan Story lengkap ke ${prefix}igstory <url> untuk ekstraksi media.`,
+      ok: false,
+      message: spyUsageError({ command: platform, prefix,
+        reason: 'Username saja tidak menunjuk Story tertentu. Kirim tautan Story publik lengkap.',
+        usage: `${prefix}igstory <url_story>`, examples: [`${prefix}igstory https://instagram.com/stories/user/123`],
       }),
     };
   }
@@ -189,81 +247,44 @@ export async function executeDownloadJob(input: DownloadJobInput): Promise<Downl
     };
   }
 
-  if (DOC_PLATFORMS.has(platform)) {
+  if (platform === 'spotify') {
     try {
-      const head = await fetch(query, {
-        method: 'HEAD',
-        signal: AbortSignal.timeout(5000),
-      });
-      const lenHeader = head.headers.get('content-length');
-      const sizeBytes = lenHeader ? Number.parseInt(lenHeader, 10) : 0;
-      if (sizeBytes > MAX_DOCUMENT_FILE_BYTES) {
-        return {
-          ok: false,
-          message: spyCard({
-            title: 'BERKAS TERLALU BESAR',
-            badge: platform.toUpperCase(),
-            sections: [
-              {
-                lines: [
-                  `• Ukuran File: *${formatNumber(Math.round(sizeBytes / (1024 * 1024)))} MB*`,
-                  `• Batas Maksimal: *100 MB*`,
-                ],
-              },
-            ],
-            footer: 'Kompres file terlebih dahulu atau gunakan tautan bagian terpisah.',
-          }),
-        };
+      const parsed = new URL(query);
+      if (parsed.hostname !== 'open.spotify.com' || !/^\/(track|album|episode)\/[^/]+/.test(parsed.pathname)) {
+        throw new Error('Tautan trek, album, atau episode Spotify tidak valid.');
       }
-      return {
-        ok: true,
-        message: spyCard({
-          title: `DOKUMEN ${platform.toUpperCase()}`,
-          badge: `HTTP ${head.status}`,
-          sections: [
-            {
-              lines: [
-                `• Ukuran: *${sizeBytes ? `${formatNumber(Math.round(sizeBytes / 1024))} KB` : 'Terverifikasi'}*`,
-                `• Tautan: ${query}`,
-              ],
-            },
-          ],
-          footer: `Ketik ${prefix}menu downloader untuk opsi pengunduhan lain.`,
-        }),
-      };
-    } catch {
-      return {
-        ok: false,
-        message: spyCard({
-          title: 'TAUTAN TIDAK TERJANGKAU',
-          badge: platform.toUpperCase(),
-          sections: [
-            {
-              lines: [
-                `Server tidak dapat mengakses file *${platform.toUpperCase()}* tersebut.`,
-                '• Penyebab Umum: Tautan privat, kedaluwarsa, atau diblokir host.',
-              ],
-            },
-          ],
-          footer: 'Pastikan izin akses tautan bersifat publik lalu coba ulang.',
-        }),
-      };
+      const response = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(query)}`, {
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) throw new Error(`Metadata Spotify HTTP ${response.status}.`);
+      const data = await response.json() as { title?: string; author_name?: string; thumbnail_url?: string };
+      if (!data.title) throw new Error('Judul Spotify tidak ditemukan.');
+      return { ok: true, message: spyCard({ title: 'INFO SPOTIFY', badge: 'METADATA',
+        sections: [{ lines: [`• Judul: ${data.title}`, `• Kreator: ${data.author_name ?? '-'}`, `• Tautan: ${query}`] }],
+        footer: 'Spotify tidak menyediakan unduhan audio melalui command ini.' }) };
+    } catch (err) {
+      return { ok: false, message: spyCard({ title: 'INFO SPOTIFY BELUM TERSEDIA',
+        sections: [{ lines: [err instanceof Error ? err.message : 'Metadata tidak tersedia.'] }] }) };
     }
+  }
+
+  if (DOC_PLATFORMS.has(platform)) {
+    return downloadPublicDocument(platform, query);
   }
 
   const hasYtDlp = await isYtDlpAvailable();
   if (!hasYtDlp) {
     return {
-      ok: true,
+      ok: false,
       message: spyCard({
-        title: `PARSER ${platform.toUpperCase()}`,
-        badge: 'TERVALIDASI',
+        title: `PENGUNDUH ${platform.toUpperCase()} BELUM TERSEDIA`,
+        badge: 'YT-DLP TIDAK TERPASANG',
         sections: [
           {
             lines: [
               `• Platform: *${platform.toUpperCase()}*`,
               `• URL Valid: \`${query}\``,
-              '• Status Runtime: Tautan terverifikasi di Cloud API / Baileys.',
+              '• Status Runtime: yt-dlp belum tersedia; media tidak diunduh.',
             ],
           },
         ],
