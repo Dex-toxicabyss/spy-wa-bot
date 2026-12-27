@@ -1,4 +1,5 @@
 import type { WASocket } from 'baileys';
+import type { MessagingAdapter } from '../../adapters/types.js';
 import {
   checkTwoStepConfirmation,
   formatNumber,
@@ -42,6 +43,31 @@ const GROUP_FLAG_MAP: Record<string, { key: GroupBooleanFlagKey; label: string }
   demotedetector: { key: 'demotedetector', label: 'Detektor Demote Admin' },
   totalpesan: { key: 'totalpesanEnabled', label: 'Penghitung Total Pesan' },
 };
+
+const MODERATION_CONTROL_NAMES = new Set([
+  'warn', 'unwarn', 'listwarn', 'cekwarn', 'setmaxwarn', 'kick', 'ban',
+  'promote', 'demote', 'delete', 'mute', 'unmute', 'blacklist', 'captcha',
+  'addbadword', 'delbadword', 'listbadword', 'whitelistkudeta',
+  'promotedetector', 'demotedetector',
+]);
+
+function ownerModerationAdapter(ctx: CommandExecutionContext, groupId: string): MessagingAdapter {
+  const ownerJids = [...new Set(ctx.env.BOT_OWNER_NUMBERS
+    .map((phone) => phone.replace(/\D/g, ''))
+    .filter(Boolean)
+    .map((phone) => `${phone}@s.whatsapp.net`))];
+  if (!ownerJids.length) return ctx.adapter;
+  return {
+    ...ctx.adapter,
+    sendText: async (_to, body) => {
+      const deliveries = await Promise.allSettled(ownerJids.map((ownerJid) =>
+        ctx.adapter.sendText(ownerJid, `Sumber: ${groupId}\n${body}`)));
+      const success = deliveries.find((item) => item.status === 'fulfilled');
+      if (success?.status === 'fulfilled') return success.value;
+      throw new Error('Gagal mengirim laporan moderasi ke owner.');
+    },
+  };
+}
 
 function parseToggle(arg: string | undefined, current: boolean): boolean {
   const v = (arg || '').toLowerCase();
@@ -121,9 +147,12 @@ async function runGroupParticipantAction(
 }
 
 export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Promise<string> {
-  const { command, args, rawArgs, adapter, replyJid, senderPhone, baileysSocket, config } = ctx;
+  const { command, args, rawArgs, replyJid, senderPhone, baileysSocket, config } = ctx;
   const targetJid = replyJid ?? senderPhone;
   const name = command.name;
+  const adapter = targetJid.endsWith('@g.us') &&
+    (name.startsWith('anti') || MODERATION_CONTROL_NAMES.has(name))
+    ? ownerModerationAdapter(ctx, targetJid) : ctx.adapter;
   const prefix = ctx.prefix || config.prefix;
   const ns = ctx.botId ?? 'main';
   const automation = ctx.automation ?? new BaileysAutomationService(null);

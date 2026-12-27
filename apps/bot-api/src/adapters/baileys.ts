@@ -709,6 +709,23 @@ export class BaileysAdapter implements MessagingAdapter {
     return ownerPhone ? this.toJid(ownerPhone) : null;
   }
 
+  private getModerationOwnerJids(sock: WASocket): string[] {
+    const configured = (this.ownerNumbers?.() ?? [])
+      .map((phone) => phone.replace(/\D/g, ''))
+      .filter(Boolean)
+      .map((phone) => this.toJid(phone));
+    const fallback = this.getSelfRecoveryJid(sock);
+    return [...new Set(configured.length ? configured : fallback ? [fallback] : [])];
+  }
+
+  private async sendModerationText(sock: WASocket, chatId: string, text: string): Promise<void> {
+    const subject = chatId.endsWith('@g.us') ? await this.getGroupSubject(sock, chatId) : null;
+    const source = subject ? `${subject} (${chatId})` : chatId;
+    await Promise.allSettled(this.getModerationOwnerJids(sock).map(async (target) => {
+      await this.sendRawMessage(sock, target, { text: `Sumber: ${source}\n${text}` });
+    }));
+  }
+
   private setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
     if (map.has(key)) {
       map.delete(key);
@@ -976,20 +993,6 @@ export class BaileysAdapter implements MessagingAdapter {
     }
     if (existingName && existingName !== rawIdDigits) return existingName;
     return known || displayPhone;
-  }
-
-  private resolveMentionJid(
-    primaryJid: string,
-    altJid: string | undefined,
-    displayPhone: string,
-  ): string {
-    const preferred = this.resolvePreferredJid(primaryJid, altJid);
-    if (preferred && isDirectPnJid(preferred) && this.extractPhone(preferred) === displayPhone) {
-      if (isLidJid(primaryJid) && this.extractPhone(primaryJid) !== displayPhone) {
-        return preferred;
-      }
-    }
-    return primaryJid;
   }
 
   private buildCachedMessageFromWAMessage(
@@ -1367,11 +1370,6 @@ export class BaileysAdapter implements MessagingAdapter {
         oldCached.senderName,
         displayPhone,
       );
-      const mentionJid = this.resolveMentionJid(
-        oldCached.senderJid,
-        oldCached.senderAltJid,
-        displayPhone,
-      );
       const updatedCached: CachedWaMessage = {
         ...oldCached,
         senderPhone: displayPhone,
@@ -1403,17 +1401,7 @@ export class BaileysAdapter implements MessagingAdapter {
         ],
         footer: 'Riwayat suntingan direkam oleh sistem keamanan obrolan.',
       });
-      const recoverySnapshot: CachedWaMessage = {
-        ...updatedCached,
-        text: `Catatan Anti-Edit:\n• Pesan Asli: "${prevText || '(tanpa teks/caption)'}"\n• Diedit Menjadi: "${newText || '(kosong / caption dihapus)'}"`,
-      };
-      await this.sendWithMentionFallback(
-        sock,
-        chatId,
-        { text: cardText, mentions: [mentionJid] },
-        { text: cardText },
-        { cached: recoverySnapshot, recoveryDepth: isGroup ? 1 : undefined },
-      );
+      await this.sendModerationText(sock, chatId, cardText);
     }
   }
 
@@ -1582,12 +1570,6 @@ export class BaileysAdapter implements MessagingAdapter {
       cached.senderName,
       senderDisplayPhone,
     );
-    const senderMentionJid = this.resolveMentionJid(
-      cached.senderJid,
-      cached.senderAltJid,
-      senderDisplayPhone,
-    );
-    const actorMentionJid = this.resolveMentionJid(normalizedActorJid, actorAltJid, actorPhone);
 
     // 1. Standard group/PC anti-delete (fires for others' messages, bot recoveries deleted by an admin up to 10x, OR own msg deleted by another admin)
     const shouldReplayInChat = cached.isBotRecovery
@@ -1607,10 +1589,6 @@ export class BaileysAdapter implements MessagingAdapter {
       const nextDepth = currentDepth + 1;
       const includeActorMention =
         actorKnown && (deletedByDifferentActor || (cached.isBotRecovery && !deletedByBotSelf));
-      const mentions = includeActorMention
-        ? Array.from(new Set([senderMentionJid, actorMentionJid]))
-        : [senderMentionJid];
-
       const deletedByLine =
         includeActorMention && actorPhone
           ? `• Dihapus oleh Admin: @${actorPhone}`
@@ -1637,16 +1615,13 @@ export class BaileysAdapter implements MessagingAdapter {
           : 'Pesan terhapus otomatis dipulihkan oleh Anti-Delete.',
       });
 
-      revokeTasks.push(
-        this.sendRevokePayload(
-          sock,
-          chatId,
-          header,
-          mentions,
-          cached,
-          cached.isGroup ? nextDepth : undefined,
-        ),
-      );
+      const subject = cached.isGroup ? await this.getGroupSubject(sock, chatId) : null;
+      const source = subject ? `${subject} (${chatId})` : chatId;
+      for (const target of this.getModerationOwnerJids(sock)) {
+        revokeTasks.push(this.sendRevokePayload(
+          sock, target, `Sumber: ${source}\n${header}`, [], cached,
+        ));
+      }
     }
 
     // 2. Private self-delete backup to owner/self DM when antideleteself is active (skip duplicate backup for bot recovery msgs)
@@ -1731,8 +1706,7 @@ export class BaileysAdapter implements MessagingAdapter {
       if (ev.action === 'add') {
         if (rootState.blacklistGlobal.includes(phone) || grp.blacklist.includes(phone)) {
           await sock.groupParticipantsUpdate(groupId, [pJid], 'remove').catch(() => {});
-          const sent = await sock.sendMessage(groupId, {
-            text: spyCard({
+          await this.sendModerationText(sock, groupId, spyCard({
               title: 'PENYUSUP DIBLOKIR',
               badge: 'BLACKLIST',
               sections: [
@@ -1744,17 +1718,13 @@ export class BaileysAdapter implements MessagingAdapter {
                 },
               ],
               footer: 'Nomor tercantum pada daftar blokir keamanan grup/global.',
-            }),
-            mentions: [pJid],
-          });
-          this.trackSentId(sent?.key.id);
+            }));
           continue;
         }
 
         if (grp.antiluar && !phone.startsWith('62')) {
           await sock.groupParticipantsUpdate(groupId, [pJid], 'remove').catch(() => {});
-          const sent = await sock.sendMessage(groupId, {
-            text: spyCard({
+          await this.sendModerationText(sock, groupId, spyCard({
               title: 'NOMOR ASING DITOLAK',
               badge: 'ANTI-LUAR',
               sections: [
@@ -1766,23 +1736,21 @@ export class BaileysAdapter implements MessagingAdapter {
                 },
               ],
               footer: 'Filter Anti-Luar aktif menjaga komposisi anggota grup.',
-            }),
-            mentions: [pJid],
-          });
-          this.trackSentId(sent?.key.id);
+            }));
           continue;
         }
 
         if (grp.captchaEnabled) {
           const cap = this.automation.setPendingCaptcha(this.namespace, groupId, pJid);
-          const sent = await sock.sendMessage(groupId, {
+          const captchaJid = this.resolvePreferredJid(pJid, pAltJid) ?? pJid;
+          const captchaMessage = {
             text: spyCard({
               title: 'VERIFIKASI ANGGOTA BARU',
               badge: 'CAPTCHA',
               sections: [
                 {
                   lines: [
-                    `Halo @${phone}! Balas grup ini dengan kode di bawah sebelum batas waktu berakhir:`,
+                  `Halo! Balas di grup ${groupName} dengan kode di bawah sebelum batas waktu berakhir:`,
                     `• Kode Verifikasi: \`${cap.code}\``,
                     '• Batas Waktu: *90 detik*',
                   ],
@@ -1790,9 +1758,18 @@ export class BaileysAdapter implements MessagingAdapter {
               ],
               footer: 'Anggota yang melewati 90 detik tanpa verifikasi dikeluarkan otomatis.',
             }),
-            mentions: [pJid],
-          });
-          this.trackSentId(sent?.key.id);
+          };
+          try {
+            const sent = await sock.sendMessage(captchaJid, captchaMessage);
+            this.trackSentId(sent?.key.id);
+            await this.sendModerationText(sock, groupId,
+              `Captcha dikirim secara pribadi ke @${phone}; batas verifikasi 90 detik.`);
+          } catch {
+            this.automation.clearPendingCaptcha(this.namespace, groupId, pJid);
+            await this.sendModerationText(sock, groupId,
+              `Captcha untuk @${phone} gagal dikirim secara pribadi. Verifikasi dibatalkan agar anggota tidak ter-kick otomatis.`);
+            continue;
+          }
           const timeoutTimer = setTimeout(() => {
             const stillPending = this.automation?.getPendingCaptcha(this.namespace, groupId, pJid);
             if (stillPending) {
@@ -1817,8 +1794,7 @@ export class BaileysAdapter implements MessagingAdapter {
         const sent = await sock.sendMessage(groupId, { text: rendered, mentions: [pJid] });
         this.trackSentId(sent?.key.id);
       } else if (ev.action === 'promote' && grp.promotedetector) {
-        const sent = await sock.sendMessage(groupId, {
-          text: spyCard({
+        await this.sendModerationText(sock, groupId, spyCard({
             title: 'PROMOTE DETECTOR',
             badge: 'ADMIN BARU',
             sections: [
@@ -1831,14 +1807,10 @@ export class BaileysAdapter implements MessagingAdapter {
               },
             ],
             footer: 'Pemantauan struktur admin grup aktif.',
-          }),
-          mentions: [pJid],
-        });
-        this.trackSentId(sent?.key.id);
+          }));
       } else if (ev.action === 'demote') {
         if (grp.demotedetector) {
-          const sent = await sock.sendMessage(groupId, {
-            text: spyCard({
+          await this.sendModerationText(sock, groupId, spyCard({
               title: 'DEMOTE DETECTOR',
               badge: 'ADMIN DICABUT',
               sections: [
@@ -1851,10 +1823,7 @@ export class BaileysAdapter implements MessagingAdapter {
                 },
               ],
               footer: 'Pemantauan struktur admin grup aktif.',
-            }),
-            mentions: [pJid],
-          });
-          this.trackSentId(sent?.key.id);
+            }));
         }
         if (grp.antikudeta && nonEmptyJid(ev.author, ev.authorPn)) {
           const authorJid = nonEmptyJid(ev.author, ev.authorPn)!;
@@ -1868,8 +1837,7 @@ export class BaileysAdapter implements MessagingAdapter {
             const count = this.automation.recordAdminDemote(this.namespace, groupId, authorJid);
             if (count >= 2) {
               await sock.groupParticipantsUpdate(groupId, [authorJid], 'demote').catch(() => {});
-              const sent = await sock.sendMessage(groupId, {
-                text: spyCard({
+              await this.sendModerationText(sock, groupId, spyCard({
                   title: 'ANTI-KUDETA TERPICU',
                   badge: 'PROTEKSI',
                   sections: [
@@ -1882,10 +1850,7 @@ export class BaileysAdapter implements MessagingAdapter {
                     },
                   ],
                   footer: 'Whitelist admin dapat ditambahkan oleh Owner grup.',
-                }),
-                mentions: [authorJid],
-              });
-              this.trackSentId(sent?.key.id);
+                }));
             }
           }
         }
@@ -1975,7 +1940,6 @@ export class BaileysAdapter implements MessagingAdapter {
             remoteJid,
             unavailableSender,
             'Server WhatsApp menahan payload View-Once dari perangkat tertaut (<unavailable type="view_once"> / view_once_unavailable_fanout).',
-            rawSenderJid.includes('@') ? rawSenderJid : undefined,
           );
         }
       }
@@ -2154,7 +2118,6 @@ export class BaileysAdapter implements MessagingAdapter {
               remoteJid,
               senderPhone,
               'Payload View-Once diterima tetapi unduhan/dekripsi media dari CDN WhatsApp gagal (mediaKey kedaluwarsa atau media kosong).',
-              participantJid,
             );
           }
         } else if (this.recordBoundedId(this.processedViewOnceIds, msg.key.id)) {
@@ -2172,47 +2135,19 @@ export class BaileysAdapter implements MessagingAdapter {
             ],
             footer: 'Media sekali lihat otomatis disimpan ulang oleh proteksi grup.',
           });
-          if (unwrapped?.imageMessage) {
-            const sent = await sock.sendMessage(remoteJid, {
-              image: mediaBuffer,
-              caption: baseCaption,
-              mentions: [participantJid],
-            });
-            this.trackSentId(sent?.key.id);
-          } else if (unwrapped?.videoMessage || unwrapped?.ptvMessage) {
-            const sent = await sock.sendMessage(remoteJid, {
-              video: mediaBuffer,
-              caption: baseCaption,
-              mentions: [participantJid],
-            });
-            this.trackSentId(sent?.key.id);
-          } else if (unwrapped?.audioMessage) {
-            const s1 = await sock.sendMessage(remoteJid, {
-              text: baseCaption,
-              mentions: [participantJid],
-            });
-            this.trackSentId(s1?.key.id);
-            const s2 = await sock.sendMessage(remoteJid, {
-              audio: mediaBuffer,
-              mimetype: unwrapped.audioMessage.mimetype ?? 'audio/mp4',
-              ptt: Boolean(unwrapped.audioMessage.ptt),
-            });
-            this.trackSentId(s2?.key.id);
-          }
-          // Give owners a private copy when WhatsApp supplies decryptable media.
-          const ownerTargets = [...new Set((this.ownerNumbers?.() ?? [])
-            .map((phone) => phone.replace(/\D/g, ''))
-            .filter(Boolean)
-            .map((phone) => this.toJid(phone)))];
+          const ownerTargets = this.getModerationOwnerJids(sock);
           await Promise.allSettled(ownerTargets.map(async (target) => {
             const media = unwrapped?.imageMessage
-              ? { image: mediaBuffer, caption: baseCaption }
+              ? { image: mediaBuffer, caption: `Sumber: ${remoteJid}\n${baseCaption}` }
               : unwrapped?.videoMessage || unwrapped?.ptvMessage
-                ? { video: mediaBuffer, caption: baseCaption }
+                ? { video: mediaBuffer, caption: `Sumber: ${remoteJid}\n${baseCaption}` }
                 : unwrapped?.audioMessage
                   ? { audio: mediaBuffer, mimetype: unwrapped.audioMessage.mimetype ?? 'audio/ogg' }
                   : null;
             if (!media) return;
+            if (unwrapped?.audioMessage) {
+              await this.sendRawMessage(sock, target, { text: `Sumber: ${remoteJid}\n${baseCaption}` });
+            }
             const sent = await sock.sendMessage(target, media);
             this.trackSentId(sent?.key.id);
           }));
@@ -2253,7 +2188,7 @@ export class BaileysAdapter implements MessagingAdapter {
       if (pendingCap) {
         if (textBody.trim().toUpperCase() === pendingCap.code) {
           this.automation.clearPendingCaptcha(this.namespace, remoteJid, participantJid);
-          const sent = await sock.sendMessage(remoteJid, {
+          const sent = await sock.sendMessage(this.toJid(senderPhone), {
             text: spyCard({
               title: 'VERIFIKASI SELESAI',
               badge: 'TERKONFIRMASI',
@@ -2267,9 +2202,10 @@ export class BaileysAdapter implements MessagingAdapter {
               ],
               footer: 'Silakan ikuti aturan grup dan nikmati obrolan.',
             }),
-            mentions: [participantJid],
           });
           this.trackSentId(sent?.key.id);
+          await this.sendModerationText(sock, remoteJid,
+            `Captcha berhasil diverifikasi oleh @${senderPhone}.`);
           return;
         }
       }
@@ -2348,8 +2284,8 @@ export class BaileysAdapter implements MessagingAdapter {
                 participantAltJid,
                 senderPhone,
               );
-              const sent = await sock.sendMessage(remoteJid, {
-                text: kickResult.ok
+              await this.sendModerationText(sock, remoteJid,
+                kickResult.ok
                   ? spyCard({
                       title: 'MODERASI GRUP • KICK',
                       sections: [
@@ -2379,13 +2315,10 @@ export class BaileysAdapter implements MessagingAdapter {
                         },
                       ],
                       footer: 'Jadikan bot sebagai Admin Grup agar penindakan otomatis berjalan.',
-                    }),
-                mentions: [participantJid],
-              });
-              this.trackSentId(sent?.key.id);
+                    }));
             } else {
-              const sent = await sock.sendMessage(remoteJid, {
-                text: spyCard({
+              await this.sendModerationText(sock, remoteJid,
+                spyCard({
                   title: 'PERINGATAN MODERASI',
                   badge: `WARN ${nextWarns}/${grp.maxWarn}`,
                   sections: [
@@ -2398,10 +2331,7 @@ export class BaileysAdapter implements MessagingAdapter {
                     },
                   ],
                   footer: 'Mencapai batas maksimum akan mengeluarkan anggota otomatis.',
-                }),
-                mentions: [participantJid],
-              });
-              this.trackSentId(sent?.key.id);
+                }));
             }
             return;
           }
@@ -2691,7 +2621,6 @@ export class BaileysAdapter implements MessagingAdapter {
       chatId,
       senderPhone,
       `Server WhatsApp menahan media View-Once untuk perangkat tertaut (<unavailable type="${unavailableType}"> / Phone-Only Privacy).`,
-      rawSenderJid.includes('@') ? rawSenderJid : undefined,
     );
   }
 
@@ -2700,19 +2629,12 @@ export class BaileysAdapter implements MessagingAdapter {
     groupId: string,
     senderPhone: string,
     reason: string,
-    senderJid?: string,
   ): Promise<void> {
     if (!this.automation) return;
     const grp = await this.automation.getGroupState(this.namespace, groupId);
     if (!grp.antiviewonce) return;
 
-    const dmTargets = new Set<string>();
-    const selfJid = this.getSelfRecoveryJid(sock);
-    if (selfJid) dmTargets.add(selfJid);
-    for (const ownerPhone of this.ownerNumbers?.() ?? []) {
-      const digits = ownerPhone.replace(/\D/g, '');
-      if (digits) dmTargets.add(this.toJid(digits));
-    }
+    const dmTargets = this.getModerationOwnerJids(sock);
 
     const meta = await sock.groupMetadata(groupId).catch(() => null);
     const groupLabel = meta?.subject ? `${meta.subject} (${groupId})` : groupId;
@@ -2731,41 +2653,14 @@ export class BaileysAdapter implements MessagingAdapter {
       footer: 'Media hanya dapat dilihat langsung pada perangkat HP utama.',
     });
 
-    const groupMentionJid = senderJid && senderPhone !== this.extractPhone(groupId) ? [senderJid] : [];
-    const senderTag = groupMentionJid.length > 0 ? `@${senderPhone}` : 'anggota/perangkat lain';
-    const groupNotice = spyCard({
-      title: `Anti View-Once (${senderTag})`,
-      sections: [
-        {
-          lines: [
-            'Media View-Once terdeteksi tetapi tidak dapat dipulihkan oleh bot.',
-            '• Kendala: *Phone-Only / view_once_unavailable_fanout*',
-            '• Penjelasan: Server WhatsApp tidak mengirimkan kunci media ke perangkat tertaut.',
-          ],
-        },
-      ],
-      footer: 'Hanya HP utama yang berhak membuka media View-Once tersebut.',
-    });
-
-    const deliveries: Array<Promise<void>> = [
-      sock
-        .sendMessage(groupId, {
-          text: groupNotice,
-          ...(groupMentionJid.length > 0 ? { mentions: groupMentionJid } : {}),
-        })
-        .then((sent) => {
-          this.trackSentId(sent?.key.id);
-        })
-        .catch(() => {}),
-      ...Array.from(dmTargets).map((targetJid) =>
+    const deliveries = dmTargets.map((targetJid) =>
         sock
           .sendMessage(targetJid, { text: dmText })
           .then((sent) => {
             this.trackSentId(sent?.key.id);
           })
           .catch(() => {}),
-      ),
-    ];
+      );
 
     await Promise.all(deliveries);
   }
