@@ -30,6 +30,7 @@ import { formatWibTime, spyCard } from '../core/formatter.js';
 import { detectVirtexPayload } from '../utils/virtex-detector.js';
 import { containsExternalLink } from '../utils/link-detector.js';
 import { stickerReplyKey } from '../utils/sticker-reply.js';
+import { bestResponseKeyword } from '../store/response-keyword-match.js';
 import {
   downloadWaMediaBuffer,
   hasViewOnceWrapper,
@@ -2364,10 +2365,11 @@ export class BaileysAdapter implements MessagingAdapter {
         }
       }
 
-      // Check group exact auto-respon !list items
-      const exactKey = textBody.trim().toLowerCase();
-      if (exactKey && grp.listRespon[exactKey]) {
-        await this.sendTriggeredReply(sock, remoteJid, senderPhone, grp.listRespon[exactKey]!);
+      // Match a whole keyword or phrase anywhere in the group message.
+      const groupReply = bestResponseKeyword(
+        Object.entries(grp.listRespon).map(([keyword, reply]) => ({ keyword, reply })), textBody);
+      if (groupReply) {
+        await this.sendTriggeredReply(sock, remoteJid, senderPhone, groupReply.reply);
         return;
       }
     }

@@ -25,6 +25,7 @@ import {
   resolveVipPatch,
 } from './helpers.js';
 import { autoResponKey } from './auto-respon-key.js';
+import { bestResponseKeyword } from './response-keyword-match.js';
 import type {
   ActiveGameState,
   BotStore,
@@ -1012,8 +1013,12 @@ export class MemoryBotStore implements BotStore {
   }
 
   async findAutoRespon(text: string, senderPhone?: string): Promise<AutoResponDto | null> {
-    const targeted = senderPhone ? this.autoResponMap.get(autoResponKey(text, senderPhone)) : null;
-    return targeted ?? this.autoResponMap.get(autoResponKey(text)) ?? null;
+    const rules = Array.from(this.autoResponMap.values());
+    const targeted = senderPhone
+      ? bestResponseKeyword(rules.filter((rule) => rule.targetPhone === senderPhone), text)
+      : null;
+    return targeted ?? bestResponseKeyword(
+      rules.filter((rule) => !rule.targetPhone), text);
   }
 
   async checkCooldown(

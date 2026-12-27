@@ -25,6 +25,7 @@ import {
 import type { Redis } from 'ioredis';
 import { enrichCommandMetadata } from '../core/registry.js';
 import { autoResponKey, decodeAutoResponKey } from './auto-respon-key.js';
+import { bestResponseKeyword } from './response-keyword-match.js';
 import {
   computeLevelFromExp,
   inferItemRarity,
@@ -49,6 +50,7 @@ export class PrismaBotStore implements BotStore {
   private readonly prisma: PrismaClient;
   private readonly redis: Redis | null;
   private readonly localCooldowns = new Map<string, number>();
+  private autoResponCache: { rules: AutoResponDto[]; expiresAt: number } | null = null;
 
   constructor(prisma: PrismaClient, redis: Redis | null) {
     this.prisma = prisma;
@@ -1105,6 +1107,7 @@ export class PrismaBotStore implements BotStore {
       update: { reply: reply.trim(), createdBy },
       create: { keyword: clean, reply: reply.trim(), createdBy },
     });
+    this.autoResponCache = null;
     return {
       ...decodeAutoResponKey(row.keyword),
       reply: row.reply,
@@ -1117,33 +1120,31 @@ export class PrismaBotStore implements BotStore {
     const res = await this.prisma.autoRespon.deleteMany({
       where: { keyword: autoResponKey(keyword, targetPhone) },
     });
+    this.autoResponCache = null;
     return res.count > 0;
   }
 
   async listAutoRespon(): Promise<AutoResponDto[]> {
+    if (this.autoResponCache && this.autoResponCache.expiresAt > Date.now()) {
+      return this.autoResponCache.rules;
+    }
     const rows = await this.prisma.autoRespon.findMany({ orderBy: { createdAt: 'desc' } });
-    return rows.map((r) => ({
+    const rules = rows.map((r) => ({
       ...decodeAutoResponKey(r.keyword),
       reply: r.reply,
       createdBy: r.createdBy,
       createdAt: r.createdAt.toISOString(),
     }));
+    this.autoResponCache = { rules, expiresAt: Date.now() + 10_000 };
+    return rules;
   }
 
   async findAutoRespon(text: string, senderPhone?: string): Promise<AutoResponDto | null> {
-    const targeted = senderPhone ? await this.prisma.autoRespon.findUnique({
-      where: { keyword: autoResponKey(text, senderPhone) },
-    }) : null;
-    const row = targeted ?? await this.prisma.autoRespon.findUnique({
-      where: { keyword: autoResponKey(text) },
-    });
-    if (!row) return null;
-    return {
-      ...decodeAutoResponKey(row.keyword),
-      reply: row.reply,
-      createdBy: row.createdBy,
-      createdAt: row.createdAt.toISOString(),
-    };
+    const rules = await this.listAutoRespon();
+    const targeted = senderPhone
+      ? bestResponseKeyword(rules.filter((rule) => rule.targetPhone === senderPhone), text)
+      : null;
+    return targeted ?? bestResponseKeyword(rules.filter((rule) => !rule.targetPhone), text);
   }
 
   async checkCooldown(

@@ -274,6 +274,32 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect((await store.findAutoRespon('halo', '6281234500002'))?.reply).toBe('Halo semua');
     await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner', messageText: '!delrespon 081234500001|halo' });
     expect((await store.findAutoRespon('halo', '6281234500001'))?.reply).toBe('Halo semua');
+    await store.addAutoRespon('raff', 'Balasan Raff', '6281234567890');
+    await store.addAutoRespon('raff lagi', 'Balasan lebih spesifik', '6281234567890');
+    expect((await store.findAutoRespon('raff lagi ngapain?', '6281234500002'))?.reply)
+      .toBe('Balasan lebih spesifik');
+    expect((await store.findAutoRespon('eh, raff!', '6281234500002'))?.reply)
+      .toBe('Balasan Raff');
+    expect(await store.findAutoRespon('traffic lagi padat', '6281234500002')).toBeNull();
+  });
+  it('matches a group list keyword inside a sentence without matching part of another word', async () => {
+    const automation = new BaileysAutomationService(null);
+    const { socket, sendMessage } = createMockSocket();
+    const group = '120363000111@g.us';
+    const state = await automation.getGroupState('main', group);
+    state.listRespon.raff = 'Balasan Raff';
+    state.listRespon['raff lagi'] = 'Balasan lebih spesifik';
+    const adapter = new BaileysAdapter({ authDir: '.tmp_test_auth', adapterMode: 'baileys',
+      namespace: 'main', automation, ownerNumbers: () => ['6281234567890'], onMessage: async () => {} });
+    const internal = adapter as unknown as { handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void> };
+    const message = (id: string, text: string) => ({ key: { remoteJid: group, id, fromMe: false,
+      participant: '6285711223344@s.whatsapp.net' }, message: { conversation: text } });
+    await internal.handleUpsertMessage(socket, message('list-phrase', 'raff lagi ngapain?'), 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[0] === group &&
+      call[1]?.text === 'Balasan lebih spesifik')).toBe(true);
+    sendMessage.mockClear();
+    await internal.handleUpsertMessage(socket, message('list-boundary', 'traffic lagi padat'), 'notify');
+    expect(sendMessage.mock.calls.some((call) => call[1]?.text === 'Balasan Raff')).toBe(false);
   });
   it('lets configured owner kick a member without sender admin status when bot can moderate', async () => {
     const { store, dispatcher } = buildTestHarness();

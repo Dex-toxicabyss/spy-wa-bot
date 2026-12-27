@@ -1196,7 +1196,7 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
       title: 'DAFTAR LIST GRUP',
       badge: `${formatNumber(keys.length)} ITEM`,
       sections: [{ lines: keys.map((k, i) => `${i + 1}. \`${k}\``) }],
-      footer: `Ketik kata kunci persis di chat atau tambah item baru lewat ${prefix}addlist.`,
+      footer: `Kata kunci dapat muncul di dalam kalimat. Tambah item lewat ${prefix}addlist.`,
     });
     await adapter.sendText(targetJid, msg);
     return msg;
