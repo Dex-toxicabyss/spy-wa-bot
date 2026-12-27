@@ -447,7 +447,7 @@ const GROUP_COMMANDS = makeBaileys('GROUP', [
   { name: 'pin', description: 'Sematkan pesan penting di obrolan grup.', aliases: ['pinmsg', 'sematkan'], adminOnly: true, botAdminRequired: true, reason: 'Pin message grup tidak tersedia di Meta Cloud API v21.0.' },
   { name: 'unpin', description: 'Lepaskan sematan pesan di grup.', aliases: ['unpinmsg'], adminOnly: true, botAdminRequired: true, reason: 'Unpin message grup tidak tersedia di Meta Cloud API v21.0.' },
   { name: 'poll', description: 'Buat jajak pendapat grup asli WhatsApp.', minPlan: 'PRO', accessLevel: 'premium', usage: '{prefix}poll <judul>|<opsi1>|<opsi2>', reason: 'Native group poll creation membutuhkan Baileys adapter.' },
-  { name: 'afk', description: 'Tandai AFK untuk semua grup atau grup ini saja.', usage: '{prefix}afk [here] [alasan]', reason: 'Deteksi mention anggota grup membutuhkan Baileys adapter.' },
+  { name: 'afk', description: 'Tandai AFK sampai dinonaktifkan dengan afk off; here off untuk grup ini.', usage: '{prefix}afk [here] [alasan|off]', reason: 'Deteksi mention anggota grup membutuhkan Baileys adapter.' },
   { name: 'cekadmin', description: 'Daftar seluruh admin di grup saat ini.', aliases: ['listadmin', 'admins', 'adminlist'], reason: 'Membaca metadata admin grup membutuhkan Baileys adapter.' },
   { name: 'infogc', description: 'Tampilkan metadata lengkap grup.', aliases: ['groupinfo', 'infogrup', 'infogroup'], reason: 'groupMetadata() hanya tersedia di Baileys adapter.' },
   { name: 'setwelcome', description: 'Atur templat pesan sambutan anggota grup.', adminOnly: true, usage: '{prefix}setwelcome <teks>', reason: 'Sambutan grup membutuhkan event Baileys adapter.' },

@@ -2158,9 +2158,8 @@ export class BaileysAdapter implements MessagingAdapter {
 
     if (upsertType !== 'notify') return;
 
-    // A sent message clears global AFK everywhere, or local AFK only in this group.
-    // Include fromMe so the linked account owner can end AFK by chatting normally.
-    if (this.automation && isGroup && rootState) {
+    // Members leave AFK by chatting again; the owner leaves only with !afk off.
+    if (this.automation && isGroup && rootState && !isOwner) {
       const globalAfk = rootState.afkUsers[senderPhone];
       const groupAfk = rootState.afkUsersByGroup[remoteJid]?.[senderPhone];
       if (globalAfk || groupAfk) {

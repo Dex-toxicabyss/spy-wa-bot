@@ -2615,7 +2615,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       }),
     );
   });
-  it('scopes AFK here to one group and clears it only after speaking there', async () => {
+  it('keeps owner AFK until off while members return by chatting', async () => {
     const { store, dispatcher, automation } = buildTestHarness();
     await store.initialize([...COMMAND_CATALOG]);
     const { socket, sendMessage } = createMockSocket();
@@ -2645,7 +2645,14 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(state.afkUsersByGroup[first]?.['6281234567890']).toBeDefined();
     await internal.handleUpsertMessage(socket, { key: { remoteJid: first, id: 'owner-here', fromMe: true },
       message: { conversation: 'sudah balik' } }, 'notify');
+    expect(state.afkUsersByGroup[first]?.['6281234567890']).toBeDefined();
+    await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
+      replyJid: first, messageText: '!afk here off', adapterOverride: adapter, baileysSocket: socket });
     expect(state.afkUsersByGroup[first]?.['6281234567890']).toBeUndefined();
+    state.afkUsers['6285711223344'] = { reason: 'Sibuk', since: Date.now() - 60_000 };
+    await internal.handleUpsertMessage(socket, { key: { remoteJid: first, id: 'member-back', fromMe: false,
+      participant: '6285711223344@s.whatsapp.net' }, message: { conversation: 'halo' } }, 'notify');
+    expect(state.afkUsers['6285711223344']).toBeUndefined();
   });
   it('sends captcha privately to a new member and reports verification to the owner', async () => {
     const automation = new BaileysAutomationService(null);

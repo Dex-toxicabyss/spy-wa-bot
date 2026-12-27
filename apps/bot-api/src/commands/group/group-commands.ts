@@ -1060,9 +1060,25 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
 
   if (name === 'afk') {
     const groupOnly = /^(?:here|group|grup)(?:\s|$)/i.test(rawArgs.trim());
-    const reason = (groupOnly
+    const detail = (groupOnly
       ? rawArgs.trim().replace(/^(?:here|group|grup)(?:\s+|$)/i, '')
-      : rawArgs.trim()) || 'Sedang sibuk';
+      : rawArgs.trim()).trim();
+    if (/^(?:off|stop|nonaktif)$/i.test(detail)) {
+      const wasActive = groupOnly
+        ? Boolean(rootState.afkUsersByGroup[targetJid]?.[senderPhone])
+        : Boolean(rootState.afkUsers[senderPhone] || Object.values(rootState.afkUsersByGroup)
+          .some((groupAfk) => groupAfk[senderPhone]));
+      if (groupOnly) delete rootState.afkUsersByGroup[targetJid]?.[senderPhone];
+      else {
+        delete rootState.afkUsers[senderPhone];
+        for (const groupAfk of Object.values(rootState.afkUsersByGroup)) delete groupAfk[senderPhone];
+      }
+      await automation.persistState(ns);
+      const msg = wasActive ? 'Status AFK dinonaktifkan.' : 'Status AFK sudah nonaktif.';
+      await adapter.sendText(targetJid, msg);
+      return msg;
+    }
+    const reason = detail || 'Sedang sibuk';
     if (groupOnly) {
       delete rootState.afkUsers[senderPhone];
       rootState.afkUsersByGroup[targetJid] ??= {};
@@ -1085,7 +1101,9 @@ export async function handleGroupSuiteCommand(ctx: CommandExecutionContext): Pro
           ],
         },
       ],
-      footer: 'Status AFK otomatis nonaktif saat kamu mengirim pesan kembali.',
+      footer: ctx.isOwner
+        ? `AFK tetap aktif sampai kamu mengetik ${prefix}afk ${groupOnly ? 'here off' : 'off'}.`
+        : `AFK otomatis nonaktif saat kamu chat lagi. Kamu juga bisa mengetik ${prefix}afk ${groupOnly ? 'here off' : 'off'}.`,
     });
     await adapter.sendText(targetJid, msg);
     return msg;
