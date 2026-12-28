@@ -414,7 +414,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const antideleteSent = sendMessage.mock.calls.some(
       (call) =>
-        call[0] === `${owner}@s.whatsapp.net` &&
+        call[0] === dmJid &&
         typeof call[1]?.text === 'string' &&
         call[1].text.includes('ANTI-DELETE CHAT PRIBADI') &&
         call[1].text.includes('Rahasia yang akan dihapus'),
@@ -672,7 +672,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     );
     const warnedCall = sendMessage.mock.calls.some(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         typeof c[1]?.text === 'string' &&
         c[1].text.includes('Pesan Virtex terdeteksi'),
     );
@@ -911,7 +911,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const locWarned = sendMessage.mock.calls.some(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         typeof c[1]?.text === 'string' &&
         c[1].text.includes('koordinat lintang lokasi invalid'),
     );
@@ -1127,7 +1127,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Pesan admin yang dihapus sendiri') &&
           c[1].text.includes('@6289988776655') &&
@@ -1161,7 +1161,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Pengirim: @6285711223344') &&
           c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
@@ -1193,7 +1193,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
           c[1].text.includes('Chat kedua dihapus via stub ADMIN_REVOKE'),
@@ -1214,7 +1214,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Dihapus oleh: Admin Grup') &&
           c[1].text.includes('Chat ketiga tanpa JID admin'),
@@ -1248,7 +1248,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Pengirim: @6281234567890') &&
           c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
@@ -1290,7 +1290,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
           c[1].text.includes('Pesan disappearing yang dihapus admin'),
@@ -1323,7 +1323,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Dihapus oleh Admin: @6289988776655') &&
           c[1].text.includes('Nmenu yang dihapus pakai invokerJid'),
@@ -1372,7 +1372,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Pengirim: @6285711223344') &&
           c[1].text.includes('Pesan member biasa yang ditarik sendiri') &&
@@ -1420,7 +1420,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     );
     const editAlerts1 = sendMessage.mock.calls.filter(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         typeof c[1]?.text === 'string' &&
         c[1].text.includes('ANTI-EDIT GRUP') &&
         c[1].text.includes('harga awal 100k') &&
@@ -1435,7 +1435,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     await internalEdit.handleEdit(socket, gid, 'edit_msg_1', { conversation: 'harga jadi 250k' });
     expect(
       sendMessage.mock.calls.filter(
-        (c) => c[0] === '6281234567890@s.whatsapp.net' && typeof c[1]?.text === 'string' && c[1].text.includes('ANTI-EDIT GRUP'),
+        (c) => c[0] === gid && typeof c[1]?.text === 'string' && c[1].text.includes('ANTI-EDIT GRUP'),
       ).length,
     ).toBe(1);
 
@@ -1443,7 +1443,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('harga jadi 250k') &&
           c[1].text.includes('gratis aja'),
@@ -1542,7 +1542,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           Buffer.isBuffer(c[1]?.image) &&
           typeof c[1]?.caption === 'string' &&
           c[1].caption.includes('Anti View-Once') &&
@@ -1551,10 +1551,10 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       ),
     ).toBe(true);
     expect(sendMessage.mock.calls.some((c) =>
-      c[0] === '6281234567890@s.whatsapp.net' && Buffer.isBuffer(c[1]?.image) &&
+      c[0] === gid && Buffer.isBuffer(c[1]?.image) &&
       typeof c[1]?.caption === 'string' && c[1].caption.includes('Anti View-Once'),
     )).toBe(true);
-    expect(sendMessage.mock.calls.some((c) => c[0] === gid && Buffer.isBuffer(c[1]?.image))).toBe(false);
+    expect(sendMessage.mock.calls.some((c) => c[0] === '6281234567890@s.whatsapp.net' && Buffer.isBuffer(c[1]?.image))).toBe(false);
 
     // 2. Owner/self sends viewOnce audio/image in group -> also unwrapped & forwarded!
     await internal.handleUpsertMessage(
@@ -1570,7 +1570,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           Buffer.isBuffer(c[1]?.image) &&
           typeof c[1]?.caption === 'string' &&
           c[1].caption.includes('@6281234567890'),
@@ -1599,7 +1599,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     await internal.handleUpsertMessage(socket, selfAppendMsg, 'notify');
     const appendForwards = sendMessage.mock.calls.filter(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         Buffer.isBuffer(c[1]?.image) &&
         typeof c[1]?.caption === 'string' &&
         c[1].caption.includes('Foto 1x self append'),
@@ -1620,24 +1620,24 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     await internal.handleUpsertMessage(socket, unavailableMsg, 'notify');
     await internal.handleUpsertMessage(socket, unavailableMsg, 'notify');
 
-    const ownerDmNotices = sendMessage.mock.calls.filter(
-      (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
-        typeof c[1]?.text === 'string' &&
-        c[1].text.includes('Anti View-Once') &&
-        c[1].text.includes('view_once_unavailable_fanout'),
-    );
-    expect(ownerDmNotices).toHaveLength(1);
-
     const groupNotices = sendMessage.mock.calls.filter(
       (c) =>
         c[0] === gid &&
         typeof c[1]?.text === 'string' &&
+        c[1].text.includes('Anti View-Once') &&
         c[1].text.includes('view_once_unavailable_fanout'),
     );
-    expect(groupNotices).toHaveLength(0);
+    expect(groupNotices).toHaveLength(1);
 
-    // 4b. Raw CB:message <unavailable type="view_once_unavailable_fanout"> dropped by Baileys before messages.upsert still triggers group + DM diagnostic once
+    const ownerDmNotices = sendMessage.mock.calls.filter(
+      (c) =>
+        c[0] === '6281234567890@s.whatsapp.net' &&
+        typeof c[1]?.text === 'string' &&
+        c[1].text.includes('view_once_unavailable_fanout'),
+    );
+    expect(ownerDmNotices).toHaveLength(0);
+
+    // 4b. Raw CB:message <unavailable type="view_once_unavailable_fanout"> dropped by Baileys still triggers one group diagnostic
     await internal.handleRawMessageNode(socket, {
       tag: 'message',
       attrs: {
@@ -1709,7 +1709,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('Anti View-Once') &&
           c[1].text.includes('mediaKey kedaluwarsa'),
@@ -1813,7 +1813,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('ANTI-DELETE GRUP') &&
           c[1].text.includes('Caption foto cepat'),
@@ -1847,7 +1847,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === pcJid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('ANTI-EDIT CHAT PRIBADI') &&
           c[1].text.includes('Deal 500k') &&
@@ -1947,13 +1947,13 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('dikeluarkan') &&
           c[1].text.includes('Warn 3/3'),
       ),
     ).toBe(true);
-    expect(sendMessage.mock.calls.some((c) => c[0] === gid &&
+    expect(sendMessage.mock.calls.some((c) => c[0] === '6281234567890@s.whatsapp.net' &&
       String(c[1]?.text).includes('Warn 3/3'))).toBe(false);
 
     // 3. When bot lacks group admin (WhatsApp returns status 403), report failure honestly instead of false kick message
@@ -1978,7 +1978,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('gagal kick') &&
           c[1].text.includes('403'),
@@ -1986,7 +1986,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     ).toBe(true);
   });
 
-  it('sends anti-delete and anti-edit evidence only to the owner', async () => {
+  it('sends group moderation reports and recovery to the group', async () => {
     const { store, dispatcher, automation } = buildTestHarness();
     await store.initialize([...COMMAND_CATALOG]);
     const { socket, sendMessage } = createMockSocket();
@@ -1998,9 +1998,9 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       await dispatcher.dispatchMessage({ senderPhone: '6281234567890', senderName: 'Owner',
         replyJid: gid, messageText: '!' + feature + ' on', adapterOverride: adapter, baileysSocket: socket });
     }
-    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
-      String(call[1]?.text).includes('KEAMANAN & MODERASI GRUP'))).toBe(true);
     expect(sendMessage.mock.calls.some((call) => call[0] === gid &&
+      String(call[1]?.text).includes('KEAMANAN & MODERASI GRUP'))).toBe(true);
+    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
       String(call[1]?.text).includes('KEAMANAN & MODERASI GRUP'))).toBe(false);
     const internal = adapter as unknown as {
       handleUpsertMessage: (sock: WASocket, msg: unknown, type: string) => Promise<void>;
@@ -2011,9 +2011,9 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       fromMe: false, participant: '6285711223344@s.whatsapp.net' },
       message: { conversation: 'Bukti penting' } }, 'notify');
     await internal.handleRevoke(socket, gid, 'private_evidence', '6289988776655@s.whatsapp.net', true);
-    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
-      String(call[1]?.text).includes('Bukti penting'))).toBe(true);
     expect(sendMessage.mock.calls.some((call) => call[0] === gid &&
+      String(call[1]?.text).includes('Bukti penting'))).toBe(true);
+    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
       String(call[1]?.text).includes('Bukti penting'))).toBe(false);
     await internal.handleUpsertMessage(socket, { key: { remoteJid: gid, id: 'private_edit',
       fromMe: false, participant: '6285711223344@s.whatsapp.net' },
@@ -2022,10 +2022,10 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       fromMe: false, participant: '6285711223344@s.whatsapp.net' },
       message: { protocolMessage: { type: 14, key: { id: 'private_edit' },
         editedMessage: { conversation: 'Harga baru' } } } }, 'notify');
-    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
+    expect(sendMessage.mock.calls.some((call) => call[0] === gid &&
       String(call[1]?.text).includes('Harga lama') &&
       String(call[1]?.text).includes('Harga baru'))).toBe(true);
-    expect(sendMessage.mock.calls.some((call) => call[0] === gid &&
+    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
       String(call[1]?.text).includes('ANTI-EDIT'))).toBe(false);
   });
   it('catches member self-delete on concurrent upsert+update revokes and falls back cleanly on modern WA wrappers & @lid media mentions', async () => {
@@ -2125,7 +2125,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const memberTextRecoveries = sendMessage.mock.calls.filter(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         typeof c[1]?.text === 'string' &&
         c[1].text.includes('Pesan anggota biasa ditarik sendiri') &&
         (!Array.isArray(c[1].mentions) || c[1].mentions.length === 0),
@@ -2169,7 +2169,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const recoveredPtvCall = sendMessage.mock.calls.find(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         Buffer.isBuffer(c[1]?.video) &&
         typeof c[1]?.caption === 'string' &&
         c[1].caption.includes('Catatan video anggota') &&
@@ -2226,7 +2226,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
 
     const firstEditAlerts = sendMessage.mock.calls.filter(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         typeof c[1]?.text === 'string' &&
         c[1].text.includes('ANTI-EDIT GRUP') &&
         c[1].text.includes('teks awal alvyn') &&
@@ -2240,7 +2240,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     });
     const secondEditAlerts = sendMessage.mock.calls.filter(
       (c) =>
-        c[0] === '6281234567890@s.whatsapp.net' &&
+        c[0] === gid &&
         typeof c[1]?.text === 'string' &&
         c[1].text.includes('ANTI-EDIT GRUP') &&
         c[1].text.includes('Pesan Asli: "bkbk"') &&
@@ -2349,7 +2349,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('ANTI-EDIT GRUP') &&
           c[1].text.includes('@628777111222') &&
@@ -2369,7 +2369,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('ANTI-DELETE GRUP') &&
           c[1].text.includes('@628777111222 (Raka)') &&
@@ -2492,7 +2492,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === dmLid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('ANTI-DELETE CHAT PRIBADI') &&
           c[1].text.includes('@628123999888 (Bima)') &&
@@ -2547,7 +2547,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
     expect(
       sendMessage.mock.calls.some(
         (c) =>
-          c[0] === '6281234567890@s.whatsapp.net' &&
+          c[0] === gid &&
           typeof c[1]?.text === 'string' &&
           c[1].text.includes('NOMOR ASING DITOLAK'),
       ),
@@ -2654,7 +2654,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       participant: '6285711223344@s.whatsapp.net' }, message: { conversation: 'halo' } }, 'notify');
     expect(state.afkUsers['6285711223344']).toBeUndefined();
   });
-  it('sends captcha privately to a new member and reports verification to the owner', async () => {
+  it('sends captcha privately to a new member and reports verification to the group', async () => {
     const automation = new BaileysAutomationService(null);
     const { socket, sendMessage } = createMockSocket();
     const group = '120363000111@g.us';
@@ -2673,7 +2673,7 @@ describe('Full 469 Commands & Baileys Real-Time Automation Engine', () => {
       String(call[1]?.text).includes(code!))).toBe(true);
     expect(sendMessage.mock.calls.some((call) => call[0] === group &&
       String(call[1]?.text).includes('CAPTCHA'))).toBe(false);
-    expect(sendMessage.mock.calls.some((call) => call[0] === '6281234567890@s.whatsapp.net' &&
+    expect(sendMessage.mock.calls.some((call) => call[0] === group &&
       String(call[1]?.text).includes('Captcha dikirim'))).toBe(true);
     await internal.handleUpsertMessage(socket, { key: { remoteJid: group, id: 'captcha-answer',
       fromMe: false, participant: member }, message: { conversation: code } }, 'notify');

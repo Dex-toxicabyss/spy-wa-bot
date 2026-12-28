@@ -710,21 +710,8 @@ export class BaileysAdapter implements MessagingAdapter {
     return ownerPhone ? this.toJid(ownerPhone) : null;
   }
 
-  private getModerationOwnerJids(sock: WASocket): string[] {
-    const configured = (this.ownerNumbers?.() ?? [])
-      .map((phone) => phone.replace(/\D/g, ''))
-      .filter(Boolean)
-      .map((phone) => this.toJid(phone));
-    const fallback = this.getSelfRecoveryJid(sock);
-    return [...new Set(configured.length ? configured : fallback ? [fallback] : [])];
-  }
-
   private async sendModerationText(sock: WASocket, chatId: string, text: string): Promise<void> {
-    const subject = chatId.endsWith('@g.us') ? await this.getGroupSubject(sock, chatId) : null;
-    const source = subject ? `${subject} (${chatId})` : chatId;
-    await Promise.allSettled(this.getModerationOwnerJids(sock).map(async (target) => {
-      await this.sendRawMessage(sock, target, { text: `Sumber: ${source}\n${text}` });
-    }));
+    await this.sendRawMessage(sock, chatId, { text });
   }
 
   private setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
@@ -1616,13 +1603,9 @@ export class BaileysAdapter implements MessagingAdapter {
           : 'Pesan terhapus otomatis dipulihkan oleh Anti-Delete.',
       });
 
-      const subject = cached.isGroup ? await this.getGroupSubject(sock, chatId) : null;
-      const source = subject ? `${subject} (${chatId})` : chatId;
-      for (const target of this.getModerationOwnerJids(sock)) {
-        revokeTasks.push(this.sendRevokePayload(
-          sock, target, `Sumber: ${source}\n${header}`, [], cached,
-        ));
-      }
+      revokeTasks.push(this.sendRevokePayload(
+        sock, chatId, header, [], cached, cached.isGroup ? nextDepth : undefined,
+      ));
     }
 
     // 2. Private self-delete backup to owner/self DM when antideleteself is active (skip duplicate backup for bot recovery msgs)
@@ -2136,22 +2119,18 @@ export class BaileysAdapter implements MessagingAdapter {
             ],
             footer: 'Media sekali lihat otomatis disimpan ulang oleh proteksi grup.',
           });
-          const ownerTargets = this.getModerationOwnerJids(sock);
-          await Promise.allSettled(ownerTargets.map(async (target) => {
-            const media = unwrapped?.imageMessage
-              ? { image: mediaBuffer, caption: `Sumber: ${remoteJid}\n${baseCaption}` }
-              : unwrapped?.videoMessage || unwrapped?.ptvMessage
-                ? { video: mediaBuffer, caption: `Sumber: ${remoteJid}\n${baseCaption}` }
-                : unwrapped?.audioMessage
-                  ? { audio: mediaBuffer, mimetype: unwrapped.audioMessage.mimetype ?? 'audio/ogg' }
-                  : null;
-            if (!media) return;
-            if (unwrapped?.audioMessage) {
-              await this.sendRawMessage(sock, target, { text: `Sumber: ${remoteJid}\n${baseCaption}` });
-            }
-            const sent = await sock.sendMessage(target, media);
+          const media = unwrapped?.imageMessage
+            ? { image: mediaBuffer, caption: baseCaption }
+            : unwrapped?.videoMessage || unwrapped?.ptvMessage
+              ? { video: mediaBuffer, caption: baseCaption }
+              : unwrapped?.audioMessage
+                ? { audio: mediaBuffer, mimetype: unwrapped.audioMessage.mimetype ?? 'audio/ogg' }
+                : null;
+          if (media) {
+            if (unwrapped?.audioMessage) await this.sendRawMessage(sock, remoteJid, { text: baseCaption });
+            const sent = await sock.sendMessage(remoteJid, media);
             this.trackSentId(sent?.key.id);
-          }));
+          }
         }
       }
     }
@@ -2635,11 +2614,9 @@ export class BaileysAdapter implements MessagingAdapter {
     const grp = await this.automation.getGroupState(this.namespace, groupId);
     if (!grp.antiviewonce) return;
 
-    const dmTargets = this.getModerationOwnerJids(sock);
-
     const meta = await sock.groupMetadata(groupId).catch(() => null);
     const groupLabel = meta?.subject ? `${meta.subject} (${groupId})` : groupId;
-    const dmText = spyCard({
+    const reportText = spyCard({
       title: 'Anti View-Once • TERTAHAN',
       sections: [
         {
@@ -2654,16 +2631,7 @@ export class BaileysAdapter implements MessagingAdapter {
       footer: 'Media hanya dapat dilihat langsung pada perangkat HP utama.',
     });
 
-    const deliveries = dmTargets.map((targetJid) =>
-        sock
-          .sendMessage(targetJid, { text: dmText })
-          .then((sent) => {
-            this.trackSentId(sent?.key.id);
-          })
-          .catch(() => {}),
-      );
-
-    await Promise.all(deliveries);
+    await this.sendModerationText(sock, groupId, reportText);
   }
 
   private findGroupParticipant(
