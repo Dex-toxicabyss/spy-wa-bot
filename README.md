@@ -41,6 +41,48 @@
 
 ---
 
+## Response, AFK, and Moderation Commands
+
+Examples below use `!`; replace it with your bot's configured prefix.
+
+### Keyword responses
+
+| Command | Behavior |
+|---|---|
+| `!addrespon raff\|Yes, I will` | Add a response triggered by the word `raff`. |
+| `!addrespon 081234500001\|raff\|Yes, I will` | Apply the response only to messages from the specified number. |
+| `!addlist raff\|Yes, I will` | Add a keyword response for the current group. |
+
+Keywords match within sentences: `raff lagi ngapain?` triggers `raff`. Matching ignores case, normalizes whitespace, and checks word boundaries so a keyword does not match inside another word. When several keywords match, the longest matching keyword wins. A matching number-specific response takes priority over a general response.
+
+### Sticker responses
+
+| Command | Usage |
+|---|---|
+| `!addstickerrespon Yes, I will` | Reply to a sticker to register a response for that sticker. |
+| `!addstickerrespon all\|Yes, I will` | Set a fallback response for all stickers. |
+| `!liststickerrespon` | Show saved sticker rules and their numbers. |
+| `!delstickerrespon` | Reply to a sticker to delete its rule. |
+| `!delstickerrespon 1` | Delete the numbered rule shown in the list. |
+| `!delstickerrespon all` | Delete the all-stickers fallback; individual sticker rules remain. |
+
+A specific sticker rule takes priority over the all-stickers fallback.
+
+### AFK
+
+| Command | Scope |
+|---|---|
+| `!afk Istirahat` | Enable AFK across groups. |
+| `!afk here Istirahat` | Enable AFK only in the current group. |
+| `!afk off` | Clear your global and group-specific AFK states. |
+| `!afk here off` | Clear your AFK state for the current group. |
+
+Owner AFK stays active until explicitly disabled. Other members leave AFK when they send a message in an applicable group. Reading messages or appearing online does not clear AFK. Mention notifications respect the AFK scope.
+
+### Moderation report destination
+
+Group moderation reports, including Anti-Edit, Anti-Delete, Anti-Spam, and Anti-View-Once results, appear in the group where the event occurred. This also applies when moderation settings are enabled globally. The dedicated `!antideleteself` feature keeps its private owner/self backup behavior. Captcha codes are sent privately to new members, with status reports posted in the group.
+
 ## Architecture
 
 ```mermaid
